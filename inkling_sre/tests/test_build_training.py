@@ -1,6 +1,6 @@
 import pytest
 
-from inkling_sre.build_training import build_grpo, build_sft, merge_whitecircle
+from inkling_sre.build_training import build_grpo, build_sft, merge_whitecircle, select_itbench
 
 ITEMS = [
     {"id": "a", "split": "train", "source": "RCAEval RE1-OB", "prompt": "PA"},
@@ -21,10 +21,28 @@ def policy(item, i, score, thinking="T", finish="stop", turn_ok=True):
 def test_sft_keeps_strict_distinct_capped_and_never_eval():
     samples = [s("a", 0, 1.0, "same"), s("a", 1, 1.0, "same"), s("a", 2, 1.0), s("a", 3, 1.0),
                s("b", 0, 0.5), s("b", 1, 1.0, finish="length"), s("e", 0, 1.0)]
-    rows = build_sft(ITEMS, samples, [], per_item=2)
+    rows = build_sft(ITEMS, samples, [], per_item=2, thinking=False)
     assert [r["item_id"] for r in rows] == ["a", "a"]
     assert rows[0]["messages"] == [{"role": "user", "content": "PA"}, {"role": "assistant", "content": "same"}]
     assert rows[1]["messages"][1]["content"] == "a-2"
+
+
+def test_sft_trains_teacher_thinking_and_skips_samples_without_it():
+    samples = [{**s("a", 0, 1.0), "reasoning": ""}, {**s("a", 1, 1.0), "reasoning": " why "},
+               {**s("b", 0, 1.0), "reasoning": "because"}]
+    rows = build_sft(ITEMS, samples, [], per_item=2)
+    assert [r["item_id"] for r in rows] == ["a", "b"]
+    assert rows[0]["messages"][1] == {"role": "assistant", "content": "a-1", "reasoning_content": "why"}
+    long = {**samples[2], "usage": {"prompt_tokens": 2000, "completion_tokens": 6000}}
+    assert [r["item_id"] for r in build_sft(ITEMS, [samples[1], long], [], 2, max_total_tokens=7400)] == ["a"]
+
+
+def test_select_itbench_filters_types_and_caps_deterministically():
+    rows = [{"id": f"r{i}", "task_type": ("fault_symptoms", "blast_radius")[i % 2]} for i in range(20)]
+    a = select_itbench(rows, {"fault_symptoms"}, cap=4)
+    assert a == select_itbench(list(reversed(rows)), {"fault_symptoms"}, cap=4)
+    assert len(a) == 4 and all(r["task_type"] == "fault_symptoms" for r in a)
+    assert len(select_itbench(rows, {"fault_symptoms"}, cap=400)) == 10
 
 
 def test_sft_appends_itbench():

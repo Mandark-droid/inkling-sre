@@ -2,9 +2,14 @@
 
 SFT (`sft`): one conversation per kept teacher sample, plus the filtered ITBench rows.
     python -m inkling_sre.build_training sft --items <train items jsonl>... --samples <samples jsonl>...
-        [--itbench <itbench jsonl>] --out <sft jsonl> [--per_item 2]
+        [--itbench <itbench jsonl> --itbench_cap 400 --itbench_types fault_classification,fault_symptoms]
+        --out <sft jsonl> [--per_item 2] [--no_thinking]
   Keeps samples that score strict (1.0) and finished normally, at most --per_item distinct ones per item. The user
-  turn is the item prompt exactly as the eval sends it (no system turn), the assistant turn the teacher's answer.
+  turn is the item prompt exactly as the eval sends it (no system turn), the assistant turn the teacher's answer with
+  the teacher's thinking as `reasoning_content` (trained as Inkling's thinking segment since Halo db5cca3f); samples
+  with no thinking are left out. --no_thinking keeps the visible answer only. ITBench rows: only the given task
+  types, a fixed-seed sample of at most --itbench_cap. --max_total_tokens drops samples whose prompt + completion (the
+  teacher's own token count) would not fit the SFT max_length with a margin, so none is cut off in training.
 
 Offline GRPO (`grpo`): one row per item, every sample of the item as a completion, our score as its reward.
     python -m inkling_sre.build_training grpo --items ... --samples ... --out <grpo jsonl>
@@ -21,6 +26,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
+import zlib
 from pathlib import Path
 
 REASONING_EFFORT = "low"  # the level the eval runs at (inkling_sre/eval/run_eval.py); Halo's reasoning_effort_field
@@ -34,12 +41,27 @@ def read_jsonl(paths: list[str]) -> list[dict]:
     return out
 
 
-def build_sft(items: list[dict], samples: list[dict], itbench: list[dict], per_item: int) -> list[dict]:
+def select_itbench(rows: list[dict], types: set[str], cap: int, seed: int = 0) -> list[dict]:
+    pool = sorted((r for r in rows if r.get("task_type") in types), key=lambda r: r["id"])
+    return pool if len(pool) <= cap else sorted(random.Random(seed).sample(pool, cap), key=lambda r: r["id"])
+
+
+def build_sft(items: list[dict], samples: list[dict], itbench: list[dict], per_item: int,
+              thinking: bool = True, max_total_tokens: int | None = None) -> list[dict]:
     by_id = {it["id"]: it for it in items}
     rows, seen, count = [], set(), {}
-    for s in sorted(samples, key=lambda s: (s["item_id"], s["sample"])):
+    # per item: sample 0 of every teacher before any sample 1, teachers in an order that varies by item (fixed by a
+    # hash), so the kept answers spread over the teachers instead of favouring one
+    order = lambda s: (s["item_id"], s["sample"], zlib.crc32(f"{s['item_id']}|{s.get('model', '')}".encode()))
+    for s in sorted(samples, key=order):
         it = by_id.get(s["item_id"])
         if it is None or it["split"] != "train" or not s["strict"] or s.get("finish_reason") not in (None, "stop"):
+            continue
+        reasoning = (s.get("reasoning") or "").strip()
+        if thinking and not reasoning:
+            continue
+        u = s.get("usage") or {}
+        if max_total_tokens and u.get("prompt_tokens", 0) + u.get("completion_tokens", 0) > max_total_tokens:
             continue
         text = s["completion"].strip()
         if (s["item_id"], text) in seen or count.get(s["item_id"], 0) >= per_item:
@@ -47,7 +69,8 @@ def build_sft(items: list[dict], samples: list[dict], itbench: list[dict], per_i
         seen.add((s["item_id"], text))
         count[s["item_id"]] = count.get(s["item_id"], 0) + 1
         rows.append({
-            "messages": [{"role": "user", "content": it["prompt"]}, {"role": "assistant", "content": text}],
+            "messages": [{"role": "user", "content": it["prompt"]},
+                         {"role": "assistant", "content": text, **({"reasoning_content": reasoning} if thinking else {})}],
             "reasoning_effort": REASONING_EFFORT,
             "source": f"{it['source']} / teacher {s.get('provider')}: {s.get('model')}",
             "item_id": s["item_id"],
@@ -118,10 +141,16 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--whitecircle")
     ap.add_argument("--wc_weight", type=float, default=0.25)
     ap.add_argument("--keep_flat", action="store_true")
+    ap.add_argument("--itbench_cap", type=int, default=400)
+    ap.add_argument("--itbench_types", default="fault_classification,fault_symptoms")
+    ap.add_argument("--no_thinking", action="store_true", help="SFT on the visible answer only")
+    ap.add_argument("--max_total_tokens", type=int, default=7400, help="~90%% of the SFT config's max_length 8192")
     args = ap.parse_args(argv)
     items, samples = read_jsonl(args.items), read_jsonl(args.samples)
     if args.kind == "sft":
-        rows = build_sft(items, samples, read_jsonl([args.itbench]) if args.itbench else [], args.per_item)
+        itb = select_itbench(read_jsonl([args.itbench]), set(args.itbench_types.split(",")), args.itbench_cap)             if args.itbench else []
+        rows = build_sft(items, samples, itb, args.per_item, thinking=not args.no_thinking,
+                         max_total_tokens=args.max_total_tokens)
     else:
         rows = build_grpo(items, samples, args.keep_flat)
         if args.whitecircle:

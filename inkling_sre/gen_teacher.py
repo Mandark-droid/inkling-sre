@@ -56,7 +56,7 @@ def make_client(base_url: str, api_key: str, model: str, temperature: float, max
                 with urlrequest.urlopen(req, timeout=600) as resp:
                     data = json.loads(resp.read())
                 msg = data["choices"][0]["message"]
-                out = {"content": msg.get("content") or "", "reasoning": msg.get("reasoning_content") or "",
+                out = {"content": msg.get("content") or "", "reasoning": msg.get("reasoning_content") or msg.get("reasoning") or "",
                        "usage": data.get("usage", {}), "finish_reason": data["choices"][0].get("finish_reason")}
                 if raw:
                     turn = split_turn(out["content"])
