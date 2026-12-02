@@ -84,3 +84,11 @@ def test_merge_rejects_mismatch():
     rows = build_grpo(ITEMS, [policy("a", 0, 1.0), policy("a", 1, 0.0)], keep_flat=False)
     with pytest.raises(ValueError):
         merge_whitecircle(rows, [{"completions": [], "rewards": [0, 0]}], 0.25)
+
+
+def test_flagged_answer_is_replaced_by_the_next_one():
+    from inkling_sre.build_training import label_key
+    samples = [{**s("a", i, 1.0), "reasoning": "r"} for i in range(3)]
+    first = build_sft(ITEMS, samples, [], per_item=1)
+    again = build_sft(ITEMS, samples, [], per_item=1, flagged={label_key(first[0])})
+    assert len(again) == 1 and label_key(again[0]) != label_key(first[0])

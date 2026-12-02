@@ -10,7 +10,8 @@ SFT (`sft`): one conversation per kept teacher sample, plus the filtered ITBench
   with no thinking are left out. --no_thinking keeps the visible answer only. ITBench rows: only the given task
   types, a fixed-seed sample of at most --itbench_cap. --max_total_tokens drops samples whose prompt + completion (the
   teacher's own token count) would not fit the SFT max_length with a margin, so none is cut off in training.
-  --drop_labels drops rows a labeler (label.py) marked ok=false.
+  --drop_labels drops rows a labeler (label.py) marked ok=false; a flagged teacher answer is passed over, so the
+  item's next strict answer can take its place (label the new rows and rebuild until none are unlabeled).
 
 Offline GRPO (`grpo`): one row per item, every sample of the item as a completion, our score as its reward.
     python -m inkling_sre.build_training grpo --items ... --samples ... --out <grpo jsonl>
@@ -65,7 +66,7 @@ def select_itbench(rows: list[dict], types: set[str], cap: int, seed: int = 0) -
 
 
 def build_sft(items: list[dict], samples: list[dict], itbench: list[dict], per_item: int,
-              thinking: bool = True, max_total_tokens: int | None = None) -> list[dict]:
+              thinking: bool = True, max_total_tokens: int | None = None, flagged: set[str] = frozenset()) -> list[dict]:
     by_id = {it["id"]: it for it in items}
     rows, seen, count = [], set(), {}
     # per item: sample 0 of every teacher before any sample 1, teachers in an order that varies by item (fixed by a
@@ -83,6 +84,8 @@ def build_sft(items: list[dict], samples: list[dict], itbench: list[dict], per_i
             continue
         text = s["completion"].strip()
         if (s["item_id"], text) in seen or count.get(s["item_id"], 0) >= per_item:
+            continue
+        if f"{s['item_id']}#{zlib.crc32(text.encode()):08x}" in flagged:  # label_key of the row it would make
             continue
         seen.add((s["item_id"], text))
         count[s["item_id"]] = count.get(s["item_id"], 0) + 1
@@ -168,11 +171,13 @@ def main(argv: list[str] | None = None) -> None:
     items, samples = read_jsonl(args.items), read_jsonl(args.samples)
     if args.kind == "sft":
         itb = select_itbench(read_jsonl([args.itbench]), set(args.itbench_types.split(",")), args.itbench_cap)             if args.itbench else []
+        labels = read_jsonl(args.drop_labels) if args.drop_labels else []
+        flagged = {l["id"] for l in labels if l.get("ok") is False}
         rows = build_sft(items, samples, itb, args.per_item, thinking=not args.no_thinking,
-                         max_total_tokens=args.max_total_tokens)
-        if args.drop_labels:
-            rows, n = drop_flagged(rows, read_jsonl(args.drop_labels))
-            print(f"dropped {n} rows flagged by {', '.join(args.drop_labels)}")
+                         max_total_tokens=args.max_total_tokens, flagged=flagged)
+        if labels:  # flagged teacher answers were passed over above (the next answer of the item fills in)
+            rows, n = drop_flagged(rows, labels)
+            print(f"{len(flagged)} flagged; dropped {n} more after selection")
     else:
         rows = build_grpo(items, samples, args.keep_flat)
         if args.whitecircle:
