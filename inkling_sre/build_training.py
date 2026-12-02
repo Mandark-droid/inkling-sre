@@ -9,8 +9,11 @@ SFT (`sft`): one conversation per kept teacher sample, plus the filtered ITBench
 Offline GRPO (`grpo`): one row per item, every sample of the item as a completion, our score as its reward.
     python -m inkling_sre.build_training grpo --items ... --samples ... --out <grpo jsonl>
         [--whitecircle <Halo-scored jsonl> --wc_weight 0.25] [--keep_flat]
-  `prompt`/`completions`/`rewards` as scripts/training/grpo/offline.py reads them. Groups whose rewards are all equal
-  carry no signal and are dropped unless --keep_flat. With --whitecircle, the White Circle score that
+  `prompt`/`completions`/`rewards` as scripts/training/grpo/offline.py reads them. Each completion is the whole model
+  turn the policy sampled, its thinking as `reasoning_content` beside the answer, so the template renders back exactly
+  the sampled tokens: samples must come from `gen_teacher.py --raw --no_system`. A sample whose turn does not split
+  exactly (`turn_ok` false) or that hit the token limit is dropped, as no rendering reproduces it. Groups whose
+  rewards are all equal carry no signal and are dropped unless --keep_flat. With --whitecircle, the White Circle score that
   scripts/before_training/score_offline_grpo.py wrote for the same rows is added: reward = task + wc_weight * wc.
 """
 
@@ -59,6 +62,10 @@ def build_grpo(items: list[dict], samples: list[dict], keep_flat: bool) -> list[
     by_id = {it["id"]: it for it in items}
     groups: dict[str, list[dict]] = {}
     for s in samples:
+        if "raw" not in s:
+            raise ValueError(f"sample {s['item_id']}/{s['sample']} has no raw turn: sample the policy with --raw")
+        if not s["turn_ok"] or s.get("finish_reason") not in (None, "stop"):
+            continue
         if s["item_id"] in by_id and by_id[s["item_id"]]["split"] == "train":
             groups.setdefault(s["item_id"], []).append(s)
     rows = []
@@ -70,7 +77,8 @@ def build_grpo(items: list[dict], samples: list[dict], keep_flat: bool) -> list[
         rows.append({
             "id": item_id,
             "prompt": [{"role": "user", "content": by_id[item_id]["prompt"]}],
-            "completions": [[{"role": "assistant", "content": s["completion"]}] for s in ss],
+            "completions": [[{"role": "assistant", "content": s["completion"],
+                              **({"reasoning_content": s["reasoning"]} if s["reasoning"] else {})}] for s in ss],
             "rewards": rewards,
             "task_rewards": rewards,
             "reasoning_effort": REASONING_EFFORT,

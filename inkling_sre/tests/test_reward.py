@@ -191,3 +191,28 @@ def test_openrca_time_tolerates_zone_suffix():
     assert out["score"] == 1.0
     out = score(item, "ROOT_CAUSE_TIME: 2021-03-25 22:03:00\nFAULT_TYPE: network packet loss")
     assert out["score"] == 0.5
+
+
+# The layout below is what Inkling 2's chat template writes for {"content": C, "reasoning_content": T}, rendered
+# from the hub template (2026-12-02): offline GRPO's completion text after the prompt.
+TURN = ("<|message_model|><|content_thinking|>THINK<|end_message|>"
+        "<|message_model|><|content_text|>ANSWER<|end_message|><|content_model_end_sampling|>")
+
+
+def test_split_turn_inverts_the_template():
+    from inkling_sre.answer import split_turn
+
+    assert split_turn(TURN) == ("THINK", "ANSWER")
+    assert split_turn(TURN.removesuffix("<|content_model_end_sampling|>")) == ("THINK", "ANSWER")
+    assert split_turn("<|message_model|><|content_text|>A\nB<|end_message|>") == ("", "A\nB")
+
+
+def test_split_turn_refuses_what_the_template_would_not_write():
+    from inkling_sre.answer import split_turn
+
+    assert split_turn("<|message_model|><|content_thinking|>still thinking") is None  # truncated
+    assert split_turn("<|message_model|><|content_thinking|><|end_message|>"
+                      "<|message_model|><|content_text|>A<|end_message|>") is None  # empty thinking segment
+    assert split_turn(TURN.replace("ANSWER<|end_message|>", "A<|end_message|><|message_model|><|content_text|>B"
+                                   "<|end_message|>")) is None  # two text segments
+    assert split_turn("THINK ANSWER") is None  # special tokens stripped by the server

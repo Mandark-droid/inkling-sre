@@ -134,7 +134,7 @@ def sample(model: str, samples: int = 8, out: str = f"{VOL}/data/policy_samples.
             rc |= _run(["python", "-m", "inkling_sre.gen_teacher", "--items", path, "--out", out, "--model", "policy",
                         "--base_url", f"http://localhost:{port}/v1", "--api_key_env", "none", "--provider", "policy",
                         "--samples", str(samples), "--workers", "32", "--temperature", "1.0", "--max_tokens", "4096",
-                        "--reasoning_effort", "low"])
+                        "--reasoning_effort", "low", "--raw", "--no_system"])
         return rc
     finally:
         server.terminate()

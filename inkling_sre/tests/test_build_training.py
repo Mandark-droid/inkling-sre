@@ -14,6 +14,10 @@ def s(item, i, score, text=None, finish="stop"):
             "completion": text or f"{item}-{i}", "provider": "p", "model": "m"}
 
 
+def policy(item, i, score, thinking="T", finish="stop", turn_ok=True):
+    return {**s(item, i, score, finish=finish), "reasoning": thinking, "raw": "<raw>", "turn_ok": turn_ok}
+
+
 def test_sft_keeps_strict_distinct_capped_and_never_eval():
     samples = [s("a", 0, 1.0, "same"), s("a", 1, 1.0, "same"), s("a", 2, 1.0), s("a", 3, 1.0),
                s("b", 0, 0.5), s("b", 1, 1.0, finish="length"), s("e", 0, 1.0)]
@@ -30,23 +34,35 @@ def test_sft_appends_itbench():
 
 
 def test_grpo_groups_drop_flat_and_eval():
-    samples = [s("a", 1, 0.5), s("a", 0, 1.0), s("b", 0, 0.0), s("b", 1, 0.0), s("e", 0, 1.0), s("e", 1, 0.0)]
+    samples = [policy("a", 1, 0.5, thinking=""), policy("a", 0, 1.0), policy("b", 0, 0.0), policy("b", 1, 0.0),
+               policy("e", 0, 1.0), policy("e", 1, 0.0)]
     rows = build_grpo(ITEMS, samples, keep_flat=False)
     assert [r["id"] for r in rows] == ["a"]
     assert rows[0]["rewards"] == [1.0, 0.5]
-    assert rows[0]["completions"][0] == [{"role": "assistant", "content": "a-0"}]
+    # the whole sampled turn: thinking beside the answer, and no empty thinking segment the model did not write
+    assert rows[0]["completions"][0] == [{"role": "assistant", "content": "a-0", "reasoning_content": "T"}]
+    assert rows[0]["completions"][1] == [{"role": "assistant", "content": "a-1"}]
     assert rows[0]["prompt"] == [{"role": "user", "content": "PA"}]
     assert len(build_grpo(ITEMS, samples, keep_flat=True)) == 2
 
 
+def test_grpo_drops_unrenderable_and_refuses_non_raw():
+    samples = [policy("a", 0, 1.0), policy("a", 1, 0.0, finish="length"), policy("a", 2, 0.0, turn_ok=False),
+               policy("a", 3, 0.5)]
+    rows = build_grpo(ITEMS, samples, keep_flat=False)
+    assert rows[0]["rewards"] == [1.0, 0.5]
+    with pytest.raises(ValueError, match="--raw"):
+        build_grpo(ITEMS, [s("a", 0, 1.0), s("a", 1, 0.0)], keep_flat=False)
+
+
 def test_merge_whitecircle():
-    rows = build_grpo(ITEMS, [s("a", 0, 1.0), s("a", 1, 0.0)], keep_flat=False)
+    rows = build_grpo(ITEMS, [policy("a", 0, 1.0), policy("a", 1, 0.0)], keep_flat=False)
     scored = [{"completions": rows[0]["completions"], "rewards": [0.0, 1.0]}]
     merged = merge_whitecircle(rows, scored, 0.25)
     assert merged[0]["rewards"] == [1.0, 0.25] and merged[0]["task_rewards"] == [1.0, 0.0]
 
 
 def test_merge_rejects_mismatch():
-    rows = build_grpo(ITEMS, [s("a", 0, 1.0), s("a", 1, 0.0)], keep_flat=False)
+    rows = build_grpo(ITEMS, [policy("a", 0, 1.0), policy("a", 1, 0.0)], keep_flat=False)
     with pytest.raises(ValueError):
         merge_whitecircle(rows, [{"completions": [], "rewards": [0, 0]}], 0.25)
