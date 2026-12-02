@@ -1,10 +1,11 @@
 """Deterministic scorer, used both as the GRPO reward and by the eval. Standard library only, no model calls, so
 the judges' rerun needs no token.
 
-An item is {"benchmark": "rcaeval" | "openrca", "gold": [{"component": ..., "reason": ..., "time": ...}, ...]};
+An item is {"benchmark": "rcaeval" | "orcabench" | "openrca", "gold": [{"component": ..., "reason": ..., "time": ...}, ...]};
 gold entries carry only the fields the task asks for.
 
 - RCAEval: 1.0 for the right service and fault type, 0.5 for the right service only, 0 otherwise.
+- ORCA-bench (training only): as RCAEval; gold "component" may be a list (any one counts), fault = feature flag.
 - OpenRCA: the fraction of scoring points met, as microsoft/OpenRCA main/evaluate.py computes it (component and
   reason exact after normalisation, time within 60 s, best permutation of predicted entries, zero when the number
   of predicted entries differs from the gold count).
@@ -36,7 +37,8 @@ def _score_rcaeval(gold: list[dict], entries: list[dict]) -> dict:
     if not entries or "component" not in entries[0] or "reason" not in entries[0]:
         return _result(MALFORMED, False)
     first, truth = entries[0], gold[0]
-    if first["component"] != normalize(truth["component"]):
+    allowed = truth["component"] if isinstance(truth["component"], list) else [truth["component"]]
+    if first["component"] not in {normalize(c) for c in allowed}:
         return _result(0.0, True)
     return _result(1.0 if first["reason"] == normalize(truth["reason"]) else 0.5, True)
 
@@ -60,7 +62,7 @@ def _score_openrca(gold: list[dict], entries: list[dict]) -> dict:
     return _result(best / points, True)
 
 
-SCORERS = {"rcaeval": _score_rcaeval, "openrca": _score_openrca}
+SCORERS = {"rcaeval": _score_rcaeval, "orcabench": _score_rcaeval, "openrca": _score_openrca}
 
 
 def score(item: dict, completion: str) -> dict:

@@ -124,3 +124,15 @@ def test_openrca_bad_time_format_fails_that_point():
 
 def test_openrca_malformed():
     assert score(OPENRCA_ONE, "no block here")["score"] == MALFORMED
+
+
+# ---------- ORCA-bench (training only): any listed root-cause component, feature flag as fault ----------
+
+ORCA_ITEM = {"benchmark": "orcabench", "gold": [{"component": ["checkout", "fraud-detection"],
+                                                 "reason": "kafkaQueueProblems"}]}
+
+
+def test_orcabench_any_component_and_flag():
+    assert score(ORCA_ITEM, block("fraud-detection", "kafkaQueueProblems"))["score"] == 1.0
+    assert score(ORCA_ITEM, block("checkout", "adFailure"))["score"] == 0.5
+    assert score(ORCA_ITEM, block("cart", "kafkaQueueProblems"))["score"] == 0.0
