@@ -3,8 +3,8 @@ from datetime import datetime
 import pandas as pd
 import pytest
 
-from inkling_sre.adapters.openrca import (TASK_FIELDS, TZ, build_item, instructions, load_metrics, load_traces,
-                                          parse_gold, parse_window)
+from inkling_sre.adapters.openrca import (TASK_FIELDS, TZ, build_item, instructions, load_logs, load_metrics,
+                                          load_traces, parse_gold, parse_window)
 from inkling_sre.reward import score
 from inkling_sre.splits import split_openrca
 
@@ -54,8 +54,7 @@ def _day(tmp_path):
         d / "metric" / "metric_container.csv", index=False)
     pd.DataFrame(spans, columns=["callType", "startTime", "elapsedTime", "success", "traceId", "id", "pid", "cmdb_id",
                                  "dsName", "serviceName"]).to_csv(d / "trace" / "trace_span.csv", index=False)
-    return {"metrics": load_metrics(d), "traces": load_traces(d), "logs": pd.DataFrame(columns=["ts", "cmdb_id",
-                                                                                                 "message"])}
+    return {"metrics": load_metrics(d), "traces": load_traces(d), "logs": pd.DataFrame(columns=["ts", "cmdb_id", "tpl"])}
 
 
 def test_build_item_finds_the_fault_and_scores(tmp_path):
@@ -103,3 +102,16 @@ def test_split_openrca_keeps_shared_failures_together_and_holds_out_market():
     assert 75 <= len(out["eval_heldout_system"]) <= 85
     assert split_openrca(qs) == out
     assert set(TASK_FIELDS) == {f"task_{i}" for i in range(1, 8)}
+
+
+def test_load_logs_keeps_only_spans_and_templates(tmp_path):
+    d = tmp_path / "day"
+    (d / "log").mkdir(parents=True)
+    pd.DataFrame({"log_id": ["a", "b", "c"], "timestamp": [100, 200, 300], "cmdb_id": ["Tomcat01"] * 3,
+                  "log_name": ["gc"] * 3, "value": ["took 12 ms", "took 15 ms", "took 99 ms"]}).to_csv(
+        d / "log" / "log_service.csv", index=False)
+    pd.DataFrame({"timestamp": [150], "cmdb_id": ["x"], "value": ["proxy"]}).to_csv(d / "log" / "log_proxy.csv",
+                                                                                    index=False)
+    logs = load_logs(d, [(150, 250)])
+    assert logs["ts"].tolist() == [200] and logs["tpl"].tolist() == ["took <n> ms"]
+    assert len(load_logs(d)) == 3
