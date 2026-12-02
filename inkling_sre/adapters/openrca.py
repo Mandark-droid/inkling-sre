@@ -35,7 +35,7 @@ TASK_FIELDS = {
     "task_1": ("time",), "task_2": ("reason",), "task_3": ("component",), "task_4": ("time", "reason"),
     "task_5": ("time", "component"), "task_6": ("component", "reason"), "task_7": ("time", "component", "reason"),
 }
-LINE = {"time": "ROOT_CAUSE_TIME: <YYYY-MM-DD HH:MM:SS, UTC+8>", "component": "ROOT_CAUSE_COMPONENT: <component>",
+LINE = {"time": "ROOT_CAUSE_TIME: <YYYY-MM-DD HH:MM:SS>", "component": "ROOT_CAUSE_COMPONENT: <component>",
         "reason": "FAULT_TYPE: <reason>"}
 
 _TELECOM_COMPONENTS = ([f"os_{i:03d}" for i in range(1, 23)] + [f"docker_{i:03d}" for i in range(1, 9)]
@@ -349,7 +349,9 @@ def instructions(system: str, task: str, n: int) -> str:
     if "reason" in fields:
         parts.append("Candidate reasons (copy one exactly): " + "; ".join(spec["reasons"]) + ".")
     if "time" in fields:
-        parts.append("The time is when the root cause began (UTC+8), to the second; within 60 s counts.")
+        parts.append("ROOT_CAUSE_TIME is when the root cause began, in UTC+8 like every time above, written as "
+                     "YYYY-MM-DD HH:MM:SS with nothing after it; within 60 s counts. It is usually not the window "
+                     "start: look for when the evidence first moves.")
     return "\n".join(parts)
 
 

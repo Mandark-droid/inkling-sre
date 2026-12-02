@@ -13,6 +13,7 @@ gold entries carry only the fields the task asks for.
 """
 
 import itertools
+import re
 from datetime import datetime
 
 from inkling_sre.answer import normalize, parse_answer
@@ -21,9 +22,17 @@ MALFORMED = -0.2
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
+_DATETIME = re.compile(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}")
+
+
 def _within_a_minute(gold: str, predicted: str) -> bool:
+    """The first YYYY-MM-DD HH:MM:SS in the prediction counts, so a trailing zone note ("..., UTC+8") does not void a
+    correct time; OpenRCA's evaluator reads the same field."""
+    m = _DATETIME.search(predicted or "")
+    if not m:
+        return False
     try:
-        delta = datetime.strptime(gold, TIME_FORMAT) - datetime.strptime(predicted, TIME_FORMAT)
+        delta = datetime.strptime(gold, TIME_FORMAT) - datetime.strptime(m.group(0).replace("T", " "), TIME_FORMAT)
     except ValueError:
         return False
     return abs(delta.total_seconds()) <= 60
