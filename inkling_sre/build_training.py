@@ -10,6 +10,7 @@ SFT (`sft`): one conversation per kept teacher sample, plus the filtered ITBench
   with no thinking are left out. --no_thinking keeps the visible answer only. ITBench rows: only the given task
   types, a fixed-seed sample of at most --itbench_cap. --max_total_tokens drops samples whose prompt + completion (the
   teacher's own token count) would not fit the SFT max_length with a margin, so none is cut off in training.
+  --drop_labels drops rows a labeler (label.py) marked ok=false.
 
 Offline GRPO (`grpo`): one row per item, every sample of the item as a completion, our score as its reward.
     python -m inkling_sre.build_training grpo --items ... --samples ... --out <grpo jsonl>
@@ -39,6 +40,23 @@ def read_jsonl(paths: list[str]) -> list[dict]:
         with open(p, encoding="utf-8") as f:
             out += [json.loads(l) for l in f if l.strip()]
     return out
+
+
+def label_key(r: dict) -> str:
+    """The id label.py writes for a row: ITBench rows by their id, teacher rows by item and answer text (an item can
+    keep two answers), so labels follow the rows through rebuilds."""
+    rid = r.get("item_id") or r["id"]
+    if str(rid).startswith("itbench"):
+        return str(rid)
+    answer = next(m["content"] for m in r["messages"] if m["role"] == "assistant")
+    return f"{rid}#{zlib.crc32(answer.strip().encode()):08x}"
+
+
+def drop_flagged(rows: list[dict], labels: list[dict]) -> tuple[list[dict], int]:
+    """Drop rows a labeler marked ok=false (unparsed labels, ok null, drop nothing)."""
+    bad = {l["id"] for l in labels if l.get("ok") is False}
+    kept = [r for r in rows if label_key(r) not in bad]
+    return kept, len(rows) - len(kept)
 
 
 def select_itbench(rows: list[dict], types: set[str], cap: int, seed: int = 0) -> list[dict]:
@@ -144,6 +162,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--itbench_cap", type=int, default=400)
     ap.add_argument("--itbench_types", default="fault_classification,fault_symptoms")
     ap.add_argument("--no_thinking", action="store_true", help="SFT on the visible answer only")
+    ap.add_argument("--drop_labels", nargs="*", default=[], help="label.py outputs; rows marked ok=false are dropped")
     ap.add_argument("--max_total_tokens", type=int, default=7400, help="~90%% of the SFT config's max_length 8192")
     args = ap.parse_args(argv)
     items, samples = read_jsonl(args.items), read_jsonl(args.samples)
@@ -151,6 +170,9 @@ def main(argv: list[str] | None = None) -> None:
         itb = select_itbench(read_jsonl([args.itbench]), set(args.itbench_types.split(",")), args.itbench_cap)             if args.itbench else []
         rows = build_sft(items, samples, itb, args.per_item, thinking=not args.no_thinking,
                          max_total_tokens=args.max_total_tokens)
+        if args.drop_labels:
+            rows, n = drop_flagged(rows, read_jsonl(args.drop_labels))
+            print(f"dropped {n} rows flagged by {', '.join(args.drop_labels)}")
     else:
         rows = build_grpo(items, samples, args.keep_flat)
         if args.whitecircle:
