@@ -4,9 +4,9 @@
     FAULT_TYPE: <label>
     ROOT_CAUSE_TIME: <YYYY-MM-DD HH:MM:SS>     (OpenRCA only)
 
+Only the final answer text is read (see final_content): reasoning never counts.
 A field that repeats starts a new entry, so a report may name several root causes, each as its own block, with the
-lines of a block in any order. Anything before a
-closing </think> tag is ignored. Standard library only: this runs inside the judges' rerun.
+lines of a block in any order. Standard library only: this runs inside the judges' rerun.
 """
 
 import re
@@ -28,9 +28,21 @@ def normalize(value: str) -> str:
     return re.sub(r"\s+", " ", value).lower()
 
 
-def parse_answer(text: str) -> list[dict]:
+def final_content(text: str) -> str:
+    """The final answer text of a completion. Inkling 2 writes `<|content_thinking|>...<|end_message|>` then
+    `<|content_text|>...<|end_message|>`; only the last text segment counts. A completion that never left the
+    thinking segment has no answer. Other models' `</think>` is handled the same way."""
+    if "<|content_text|>" in text:
+        text = text.rsplit("<|content_text|>", 1)[1].split("<|end_message|>", 1)[0]
+    elif "<|content_thinking|>" in text:
+        return ""
     if "</think>" in text:
         text = text.rsplit("</think>", 1)[1]
+    return re.sub(r"<\|[a-z_0-9]+\|>", "", text)
+
+
+def parse_answer(text: str) -> list[dict]:
+    text = final_content(text)
     entries: list[dict] = []
     for key, value in _LINE.findall(text):
         field = FIELDS[key.lower()]

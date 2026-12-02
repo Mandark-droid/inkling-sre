@@ -20,6 +20,8 @@ import argparse
 import json
 from pathlib import Path
 
+REASONING_EFFORT = "low"  # the level the eval runs at (inkling_sre/eval/run_eval.py); Halo's reasoning_effort_field
+
 
 def read_jsonl(paths: list[str]) -> list[dict]:
     out = []
@@ -43,11 +45,13 @@ def build_sft(items: list[dict], samples: list[dict], itbench: list[dict], per_i
         count[s["item_id"]] = count.get(s["item_id"], 0) + 1
         rows.append({
             "messages": [{"role": "user", "content": it["prompt"]}, {"role": "assistant", "content": text}],
+            "reasoning_effort": REASONING_EFFORT,
             "source": f"{it['source']} / teacher {s.get('provider')}: {s.get('model')}",
             "item_id": s["item_id"],
         })
     for r in itbench:
-        rows.append({"messages": r["messages"], "source": f"ITBench ({r['source']})", "item_id": r["id"]})
+        rows.append({"messages": r["messages"], "reasoning_effort": REASONING_EFFORT,
+                     "source": f"ITBench ({r['source']})", "item_id": r["id"]})
     return rows
 
 
@@ -69,6 +73,7 @@ def build_grpo(items: list[dict], samples: list[dict], keep_flat: bool) -> list[
             "completions": [[{"role": "assistant", "content": s["completion"]}] for s in ss],
             "rewards": rewards,
             "task_rewards": rewards,
+            "reasoning_effort": REASONING_EFFORT,
         })
     return rows
 
