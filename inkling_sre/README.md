@@ -1,3 +1,64 @@
 # inkling-sre
 
-RL environment for post-training Inkling on public SRE root-cause benchmarks with Halo (Halo Competition, ft-inkling track). Work in progress.
+An RL environment for root-cause analysis of microservice incidents, built on Halo, used to post-train
+Inkling-2-Mini (Halo Competition, track `ft-inkling`). Work in progress.
+
+## Task
+
+One item is one incident. The prompt is a compact, deterministic digest of the telemetry around the incident, the
+candidate components and the allowed fault labels. The model reasons, then ends with a fixed block:
+
+```
+ROOT_CAUSE_COMPONENT: <component>
+FAULT_TYPE: <label>
+ROOT_CAUSE_TIME: <YYYY-MM-DD HH:MM:SS>   # OpenRCA tasks that ask for it
+```
+
+Only the final answer text is scored; Inkling's thinking segment never counts (`answer.py`).
+
+## Data
+
+| Source | Use | Items |
+|---|---|---|
+| [RCAEval](https://huggingface.co/datasets/phamquiluan/RCAEval) (MIT) | train + eval | 735 cases, 3 systems; Train Ticket held out entirely |
+| [OpenRCA](https://github.com/microsoft/OpenRCA) | train + eval | Telecom, Bank, Market; Market held out entirely |
+| [ORCA-bench](https://github.com/ORCA-bench/ORCA-bench) | train only | 168 items from 42 incident files |
+| ITBench-derived SFT rows | SFT only | per-row `apache-2.0`, SRE tasks only (`build_itbench.py`) |
+| Teacher trajectories | SFT | open-weight teachers, kept only when they score strict |
+
+Splits are frozen in `data/splits/` before any generation or training. RCAEval splits by (system, service, fault)
+group, so repetitions of one fault never straddle train and eval. `dedupe.py` checks every training file against
+the eval items (ids and word 8-gram Jaccard) before upload.
+
+## Reward and eval (one scorer, `reward.py`)
+
+- RCAEval and ORCA-bench: 1.0 for component and fault type, 0.5 for component only, 0 otherwise.
+- OpenRCA: the fraction of scoring points met, as OpenRCA's own `evaluate.py` (time within 60 s, best permutation).
+- A missing or incomplete answer block: -0.2.
+
+Deterministic, standard library only: the eval needs no token and no server.
+
+```bash
+bash inkling_sre/eval/run_eval.sh thinkingmachines/Inkling-2-Mini <seed> [adapter]
+```
+
+It reports, per benchmark and split, mean score, strict accuracy and well-formed rate; the headline is strict
+accuracy over all eval items. Generation runs at `reasoning_effort=low` with up to 4096 new tokens: at the
+template's default effort the model reasons past any practical budget.
+
+## Training (one H200)
+
+1. **SFT** (`configs/sft-mini-lora.yaml`): LoRA r16 on attention, after Halo's verified Mini single-card example.
+   Data: strict teacher answers (`gen_teacher.py`, `build_training.py sft`) + filtered ITBench rows.
+2. **Offline GRPO** (`configs/offline-grpo-mini-lora.yaml`): Halo refuses adapter sync for Mini, so environmental
+   GRPO is not available; the merged SFT model samples K answers per train item on vLLM, the scorer scores them,
+   optionally plus a White Circle policy term (`configs/whitecircle-*.{json,yaml}`), and offline GRPO trains on
+   the groups (`build_training.py grpo`).
+
+Launchers: `launch/modal_app.py` (Modal) and `launch/hf_jobs.py` (Hugging Face Jobs), same steps.
+
+## Tests
+
+```bash
+python -m pytest inkling_sre/tests
+```
