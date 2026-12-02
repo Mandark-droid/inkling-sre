@@ -136,3 +136,16 @@ def test_orcabench_any_component_and_flag():
     assert score(ORCA_ITEM, block("fraud-detection", "kafkaQueueProblems"))["score"] == 1.0
     assert score(ORCA_ITEM, block("checkout", "adFailure"))["score"] == 0.5
     assert score(ORCA_ITEM, block("cart", "kafkaQueueProblems"))["score"] == 0.0
+
+
+def test_parse_repeated_field_starts_new_entry_any_order():
+    text = ("ROOT_CAUSE_TIME: 2021-03-04 14:57:00\nROOT_CAUSE_COMPONENT: a\n"
+            "ROOT_CAUSE_TIME: 2021-03-04 15:10:00\nROOT_CAUSE_COMPONENT: b")
+    assert parse_answer(text) == [{"time": "2021-03-04 14:57:00", "component": "a"},
+                                  {"time": "2021-03-04 15:10:00", "component": "b"}]
+
+
+def test_openrca_two_failures_time_only():
+    item = {"benchmark": "openrca", "gold": [{"time": "2021-03-04 14:57:00"}, {"time": "2021-03-04 15:10:00"}]}
+    text = "ROOT_CAUSE_TIME: 2021-03-04 15:10:20\nROOT_CAUSE_TIME: 2021-03-04 14:56:30"
+    assert score(item, text)["score"] == 1.0
