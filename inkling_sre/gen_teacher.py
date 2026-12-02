@@ -39,14 +39,31 @@ def done_keys(path: Path) -> set[tuple[str, int]]:
     return keys
 
 
+def split_chunks(content) -> tuple[str, str]:
+    """Mistral returns a reasoning turn as chunks: [{"type": "thinking", "thinking": [{"type": "text", ...}]},
+    {"type": "text", "text": ...}]. Returns (answer text, thinking text); a plain string is the answer."""
+    if not isinstance(content, list):
+        return content or "", ""
+    text, thinking = [], []
+    for c in content:
+        if c.get("type") == "thinking":
+            thinking += [t.get("text", "") for t in c.get("thinking", []) if isinstance(t, dict)]
+        elif c.get("type") == "text":
+            text.append(c.get("text", ""))
+    return "".join(text), "".join(thinking)
+
+
 def make_client(base_url: str, api_key: str, model: str, temperature: float, max_tokens: int,
-                reasoning_effort: str | None = None, system: bool = True, raw: bool = False):
+                reasoning_effort: str | None = None, system: bool = True, raw: bool = False,
+                api_reasoning_effort: str | None = None, seed_field: str = "seed"):
     def call(prompt: str, seed: int) -> dict:
         messages = [{"role": "system", "content": SYSTEM}] if system else []
-        body = {"model": model, "temperature": temperature, "max_tokens": max_tokens, "seed": seed,
+        body = {"model": model, "temperature": temperature, "max_tokens": max_tokens, seed_field: seed,
                 "messages": messages + [{"role": "user", "content": prompt}]}
         if reasoning_effort:  # only for servers that render the template (vLLM, llama.cpp): our policy sampling
             body["chat_template_kwargs"] = {"reasoning_effort": reasoning_effort}
+        if api_reasoning_effort:  # hosted APIs that take it as a request field (Mistral: "high" turns thinking on)
+            body["reasoning_effort"] = api_reasoning_effort
         if raw:  # vLLM: keep the turn's special tokens, so thinking and answer split exactly (answer.split_turn)
             body["skip_special_tokens"] = False
         req = urlrequest.Request(base_url.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
@@ -56,7 +73,8 @@ def make_client(base_url: str, api_key: str, model: str, temperature: float, max
                 with urlrequest.urlopen(req, timeout=600) as resp:
                     data = json.loads(resp.read())
                 msg = data["choices"][0]["message"]
-                out = {"content": msg.get("content") or "", "reasoning": msg.get("reasoning_content") or msg.get("reasoning") or "",
+                content, thinking = split_chunks(msg.get("content"))
+                out = {"content": content, "reasoning": msg.get("reasoning_content") or msg.get("reasoning") or thinking,
                        "usage": data.get("usage", {}), "finish_reason": data["choices"][0].get("finish_reason")}
                 if raw:
                     turn = split_turn(out["content"])
@@ -121,6 +139,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--max_tokens", type=int, default=4096)
     ap.add_argument("--limit", type=int)
     ap.add_argument("--reasoning_effort", help="pass as chat_template_kwargs (local vLLM/llama.cpp only)")
+    ap.add_argument("--api_reasoning_effort", help="send as the request's reasoning_effort field (Mistral: high)")
+    ap.add_argument("--seed_field", default="seed", help="request field for the seed (Mistral: random_seed)")
     ap.add_argument("--no_system", action="store_true",
                     help="send the user turn alone, as the eval and the GRPO rows do (policy sampling)")
     ap.add_argument("--raw", action="store_true",
@@ -136,7 +156,8 @@ def main(argv: list[str] | None = None) -> None:
     if any(it["split"] != "train" for it in items):
         raise SystemExit("teacher data is generated for train items only")
     call = make_client(args.base_url, key, args.model, args.temperature, args.max_tokens, args.reasoning_effort,
-                       system=not args.no_system, raw=args.raw)
+                       system=not args.no_system, raw=args.raw, api_reasoning_effort=args.api_reasoning_effort,
+                       seed_field=args.seed_field)
     meta = {"provider": args.provider, "model": args.model, "temperature": args.temperature}
     stats = run(items, Path(args.out), call, args.samples, args.workers, meta)
     print(json.dumps(stats))

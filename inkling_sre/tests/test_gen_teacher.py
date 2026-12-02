@@ -26,3 +26,10 @@ def test_errors_are_counted_not_written(tmp_path):
     out = tmp_path / "s.jsonl"
     stats = run(ITEMS, out, lambda p, s: {"error": "boom"}, samples=2, workers=1, meta={})
     assert stats["errors"] == 2 and not out.exists()
+
+
+def test_split_chunks_reads_mistral_thinking():
+    from inkling_sre.gen_teacher import split_chunks
+    c = [{"type": "thinking", "thinking": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]},
+         {"type": "text", "text": "ANSWER"}]
+    assert split_chunks(c) == ("ANSWER", "ab") and split_chunks("plain") == ("plain", "") and split_chunks(None) == ("", "")
