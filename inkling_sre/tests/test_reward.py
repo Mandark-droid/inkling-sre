@@ -161,3 +161,11 @@ def test_parse_reads_only_final_inkling_text_segment():
 def test_parse_thinking_only_has_no_answer():
     raw = "<|content_thinking|>ROOT_CAUSE_COMPONENT: x\nFAULT_TYPE: cpu"
     assert parse_answer(raw) == []
+
+
+def test_openrca_time_tolerates_zone_suffix():
+    item = {"benchmark": "openrca", "gold": [{"time": "2021-03-25 22:01:00", "reason": "network packet loss"}]}
+    out = score(item, "ROOT_CAUSE_TIME: 2021-03-25 22:02:00, UTC+8\nFAULT_TYPE: network packet loss")
+    assert out["score"] == 1.0
+    out = score(item, "ROOT_CAUSE_TIME: 2021-03-25 22:03:00\nFAULT_TYPE: network packet loss")
+    assert out["score"] == 0.5
