@@ -186,13 +186,27 @@ def load_traces(day_dir: Path) -> pd.DataFrame:
         columns=["ts", "cmdb_id", "duration", "error", "target"])
 
 
-def load_logs(day_dir: Path) -> pd.DataFrame:
+SKIP_LOGS = ("log_proxy",)  # Market's Istio access log: ~3 GB a day, and the traces carry the same calls
+
+
+def load_logs(day_dir: Path, spans: list[tuple[float, float]] | None = None) -> pd.DataFrame:
+    """ts (s), cmdb_id, tpl (message template). Read in chunks; with `spans`, only rows inside one of them are kept
+    (and templated), which keeps multi-GB log files tractable."""
     frames = []
-    for path in sorted((day_dir / "log").glob("*.csv")) if (day_dir / "log").exists() else []:
-        d = _read(path, ["timestamp", "cmdb_id", "value"])
-        frames.append(pd.DataFrame({"ts": _seconds(d["timestamp"]), "cmdb_id": d["cmdb_id"].astype(str),
-                                    "message": d["value"].astype(str)}))
-    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=["ts", "cmdb_id", "message"])
+    paths = sorted((day_dir / "log").glob("*.csv")) if (day_dir / "log").exists() else []
+    for path in paths:
+        if path.stem in SKIP_LOGS:
+            continue
+        for chunk in pd.read_csv(path, usecols=["timestamp", "cmdb_id", "value"], chunksize=1_000_000):
+            ts = pd.Series(_seconds(chunk["timestamp"]), index=chunk.index)
+            keep = ts.notna()
+            if spans:
+                keep &= np.logical_or.reduce([(ts >= a) & (ts < b) for a, b in spans])
+            if keep.any():
+                c = chunk[keep]
+                frames.append(pd.DataFrame({"ts": ts[keep], "cmdb_id": c["cmdb_id"].astype(str),
+                                            "tpl": c["value"].astype(str).map(template)}))
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=["ts", "cmdb_id", "tpl"])
 
 
 # ---------- window digest ----------
@@ -304,7 +318,7 @@ def log_section(logs: pd.DataFrame, w0: float, w1: float) -> list[str]:
     near = logs[(logs["ts"] >= w0 - BASELINE_S) & (logs["ts"] < w1)]
     if near.empty:
         return []
-    near = near.assign(tpl=near["message"].map(template), win=near["ts"] >= w0)
+    near = near.assign(win=near["ts"] >= w0)
     counts = near.groupby(["cmdb_id", "tpl", "win"]).size().unstack(fill_value=0)
     counts = counts.reindex(columns=[False, True], fill_value=0)
     rate_b, rate_w = counts[False] / (BASELINE_S / 60), counts[True] / ((w1 - w0) / 60)

@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from inkling_sre.adapters.openrca import build_item, load_logs, load_metrics, load_traces, parse_window
+from inkling_sre.adapters.openrca import (BASELINE_S, build_item, load_logs, load_metrics, load_traces,
+                                          parse_window)
 
 SPLITS = ("train", "eval_in_dist", "eval_heldout_system")
 
@@ -34,7 +35,11 @@ def main(argv: list[str]) -> None:
             by_day.setdefault(day, []).append((key, row))
         for day, rows in sorted(by_day.items()):
             d = root / dataset / "telemetry" / day
-            data = {"metrics": load_metrics(d), "traces": load_traces(d), "logs": load_logs(d)}
+            spans = []
+            for _, row in rows:
+                start, end = parse_window(queries.loc[row, "instruction"])
+                spans.append((start.timestamp() - BASELINE_S, end.timestamp()))
+            data = {"metrics": load_metrics(d), "traces": load_traces(d), "logs": load_logs(d, spans)}
             for key, row in rows:
                 items[key] = build_item(dataset, row, queries.loc[row].to_dict(), data, wanted[key])
             print(dataset, day, len(rows), flush=True)
