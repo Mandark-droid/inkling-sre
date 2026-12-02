@@ -76,11 +76,16 @@ def _run(cmd: list[str]) -> int:
 
 
 @app.function(image=halo, gpu=GPU, volumes={VOL: volume}, secrets=secrets, timeout=2 * 3600)
-def smoke(limit: int = 10) -> int:
-    """Day-1 check of the judged path: Mini loads in the Halo image and the transformers backend answers."""
+def smoke(limit: int = 8) -> int:
+    """Day-1 check of the judged path: Mini loads in the Halo image, the transformers backend answers, and left-padded
+    batches generate exactly what single prompts do (greedy, batch 1 vs 8)."""
     _prepare()
-    return _run(["python", "-m", "inkling_sre.eval.run_eval", "--data", "inkling_sre/data/eval", "--model", BASE_MODEL,
-                 "--limit", str(limit), "--seed", "0", "--out", f"{VOL}/results/smoke.json"])
+    base = ["python", "-m", "inkling_sre.eval.run_eval", "--data", "inkling_sre/data/eval", "--model", BASE_MODEL,
+            "--limit", str(limit), "--seed", "0", "--temperature", "0"]
+    rc = _run(base + ["--batch_size", "1", "--out", f"{VOL}/results/smoke_b1.json"])
+    rc |= _run(base + ["--batch_size", "8", "--out", f"{VOL}/results/smoke_b8.json"])
+    return rc | _run(["python", "-m", "inkling_sre.eval.check_batching", f"{VOL}/results/smoke_b1.json",
+                      f"{VOL}/results/smoke_b8.json"])
 
 
 @app.function(image=halo, gpu=GPU, volumes={VOL: volume}, secrets=secrets, timeout=4 * 3600)

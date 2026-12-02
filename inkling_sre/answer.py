@@ -24,7 +24,8 @@ _LINE = re.compile(
 
 
 def normalize(value: str) -> str:
-    value = value.strip().strip("`*_\"'").strip()
+    """Case, surrounding markup/quotes, a trailing period or comma, and runs of spaces do not count."""
+    value = value.strip().strip("`*_\"'").strip().rstrip(".,;").strip().strip("`*_\"'").strip()
     return re.sub(r"\s+", " ", value).lower()
 
 

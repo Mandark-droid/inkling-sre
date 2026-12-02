@@ -20,14 +20,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from inkling_sre.labels import RCAEVAL_FAULTS
+
 SYSTEM_NAMES = {"ob": "Online Boutique", "ss": "Sock Shop", "tt": "Train Ticket"}
-FAULTS = {
-    "RE1": {"cpu": "CPU stress", "mem": "memory stress", "disk": "disk I/O stress", "delay": "network delay",
-            "loss": "network packet loss"},
-    "RE2": {"cpu": "CPU stress", "mem": "memory stress", "disk": "disk I/O stress", "delay": "network delay",
-            "loss": "network packet loss", "socket": "socket exhaustion"},
-    "RE3": {f"f{i}": f"code-level fault F{i}" for i in range(1, 6)},
-}
+FAULTS = RCAEVAL_FAULTS
 MAX_CHARS = 22_000  # ~6k tokens
 TOP_METRICS = 25
 TOP_TEMPLATES = 12

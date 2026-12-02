@@ -35,8 +35,11 @@ def setup(repo: str, commit: str) -> str:
 
 def step_command(args: argparse.Namespace) -> str:
     if args.step == "smoke":
-        run = (f"python -m inkling_sre.eval.run_eval --data inkling_sre/data/eval --model {BASE_MODEL} "
-               f"--limit {args.limit} --seed 0 --out {OUT}/results/smoke.json")
+        base = (f"python -m inkling_sre.eval.run_eval --data inkling_sre/data/eval --model {BASE_MODEL} "
+                f"--limit {args.limit} --seed 0 --temperature 0")
+        run = (f"{base} --batch_size 1 --out {OUT}/results/smoke_b1.json && "
+               f"{base} --batch_size 8 --out {OUT}/results/smoke_b8.json && "
+               f"python -m inkling_sre.eval.check_batching {OUT}/results/smoke_b1.json {OUT}/results/smoke_b8.json")
     elif args.step == "evaluate":
         adapter = f" {shlex.quote(args.adapter)}" if args.adapter else ""
         run = (f"bash inkling_sre/eval/run_eval.sh {shlex.quote(args.model)} {args.seed}{adapter} "
