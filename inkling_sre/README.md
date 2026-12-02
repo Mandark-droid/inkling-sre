@@ -42,8 +42,11 @@ Deterministic, standard library only: the eval needs no token and no server.
 bash inkling_sre/eval/run_eval.sh thinkingmachines/Inkling-2-Mini <seed> [adapter]
 ```
 
-It reports, per benchmark and split, mean score, strict accuracy and well-formed rate; the headline is strict
-accuracy over all eval items. Generation runs at `reasoning_effort=low` with up to 4096 new tokens: at the
+It reports, per benchmark and split, mean score, strict accuracy, well-formed rate and truncation rate; the
+headline is strict accuracy over all eval items. Strict accuracy is this project's metric: an item counts when every
+field it asks for is right (RCAEval: service and fault type; OpenRCA: every scoring point, as OpenRCA's
+`evaluate.py` counts them). It is not RCAEval's own ranking metric (AC@k), so the numbers are not RCAEval
+leaderboard numbers. Generation runs at `reasoning_effort=low` with up to 4096 new tokens: at the
 template's default effort the model reasons past any practical budget.
 
 ## Training (one H200)
