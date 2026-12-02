@@ -45,11 +45,9 @@ def main(argv: list[str]) -> None:
             print(dataset, day, len(rows), flush=True)
     for split in SPLITS:
         path = out / f"openrca_{split}.jsonl"
-        with path.open("w", encoding="utf-8", newline="
-") as f:
+        with path.open("w", encoding="utf-8", newline="\n") as f:
             for key in splits[split]:
-                f.write(json.dumps(items[key], ensure_ascii=False) + "
-")
+                f.write(json.dumps(items[key], ensure_ascii=False) + "\n")
         print(path, len(splits[split]))
 
 
