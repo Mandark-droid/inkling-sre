@@ -1,0 +1,104 @@
+"""inkling-sre on Hugging Face Jobs: the same steps as modal_app.py, on one H200 (`--flavor h200`), Halo 1.3.0 image.
+
+The job clones this repository at a pushed commit and copies the `inkling_sre` package next to the image's Halo, so
+what ran is exactly a commit of the public branch. Data and checkpoints live in a private HF Storage Bucket mounted at
+/outputs (data/ uploaded with `hf buckets cp`, checkpoints written by the jobs).
+
+    python -m inkling_sre.launch.hf_jobs <step> --bucket <user>/inkling-sre --commit <sha> [step options] [--submit]
+
+Without --submit it prints the job spec and submits nothing (no cost). Steps: smoke, evaluate, sft, merge, grpo.
+Stage-2 sampling needs the Inkling-2 vLLM image and runs on Modal (modal_app.py::sample).
+Runs are dry-run by default; pass --submit to launch (each run is billed).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shlex
+
+IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
+BASE_MODEL = "thinkingmachines/Inkling-2-Mini"
+OUT = "/outputs"
+
+
+def setup(repo: str, commit: str) -> str:
+    return " && ".join([
+        f"git clone -q {shlex.quote(repo)} /tmp/src",
+        f"git -C /tmp/src checkout -q {shlex.quote(commit)}",
+        "cp -r /tmp/src/inkling_sre /workspace/inkling_sre",
+        f"mkdir -p {OUT}/checkpoints {OUT}/results {OUT}/hf /workspace/data",
+        f"ln -sfn {OUT}/data /workspace/data/inkling-sre",
+        "cd /workspace",
+    ])
+
+
+def step_command(args: argparse.Namespace) -> str:
+    if args.step == "smoke":
+        run = (f"python -m inkling_sre.eval.run_eval --data inkling_sre/data/eval --model {BASE_MODEL} "
+               f"--limit {args.limit} --seed 0 --out {OUT}/results/smoke.json")
+    elif args.step == "evaluate":
+        adapter = f" {shlex.quote(args.adapter)}" if args.adapter else ""
+        run = (f"bash inkling_sre/eval/run_eval.sh {shlex.quote(args.model)} {args.seed}{adapter} "
+               f"--out {OUT}/results/eval_{args.tag}_seed{args.seed}.json")
+    elif args.step == "sft":
+        run = (f"python scripts/training/sft.py inkling_sre/configs/sft-mini-lora.yaml "
+               f"--output_dir={OUT}/checkpoints/inkling-sre-sft --report_to=none")
+    elif args.step == "merge":
+        run = (f"python scripts/after_training/merge_peft_adapters.py --adapter_dir {shlex.quote(args.adapter)} "
+               f"--output_dir {shlex.quote(args.out)} --device_map auto")
+    elif args.step == "grpo":
+        run = (f"python scripts/training/grpo/offline.py inkling_sre/configs/offline-grpo-mini-lora.yaml "
+               f"--model_name_or_path={shlex.quote(args.model)} --output_dir={OUT}/checkpoints/inkling-sre-grpo "
+               f"--report_to=none")
+    else:
+        raise SystemExit(f"unknown step {args.step}")
+    return f"{setup(args.repo, args.commit)} && {run}"
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("step", choices=("smoke", "evaluate", "sft", "merge", "grpo"))
+    ap.add_argument("--bucket", required=True, help="<user>/<bucket>, private")
+    ap.add_argument("--commit", required=True, help="pushed commit of the public branch to run")
+    ap.add_argument("--repo", default=None, help="public clone URL (default: this checkout's origin remote)")
+    ap.add_argument("--model", default=BASE_MODEL)
+    ap.add_argument("--adapter", default="")
+    ap.add_argument("--out", default=f"{OUT}/checkpoints/inkling-sre-sft-merged")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--tag", default="base")
+    ap.add_argument("--limit", type=int, default=10)
+    ap.add_argument("--timeout", default="4h")
+    ap.add_argument("--submit", action="store_true", help="actually submit (costs money)")
+    args = ap.parse_args(argv)
+    if not args.repo:
+        import subprocess
+
+        args.repo = subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True, text=True,
+                                   check=True).stdout.strip()
+
+    spec = {
+        "image": IMAGE,
+        "command": ["bash", "-c", step_command(args)],
+        "flavor": "h200",
+        "timeout": args.timeout,
+        "name": f"inkling-sre-{args.step}",
+        "env": {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True", "HF_HOME": f"{OUT}/hf",
+                "PYTHONPATH": "/workspace", "HALO_IN_CONTAINER": "1"},
+    }
+    print(json.dumps(spec, indent=1))
+    if not args.submit:
+        print("dry run: nothing submitted")
+        return
+    from huggingface_hub import Volume, get_token, run_job
+
+    token = get_token()
+    if not token:
+        raise SystemExit("run `hf auth login` first")
+    job = run_job(**spec, secrets={"HF_TOKEN": token},
+                  volumes=[Volume(type="bucket", source=args.bucket, mount_path=OUT)])
+    print(f"submitted {job.id} {job.url}")
+
+
+if __name__ == "__main__":
+    main()
