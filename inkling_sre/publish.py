@@ -1,6 +1,7 @@
 """Stage the dataset and model repos for the Hugging Face Hub: files, a card, and checks. Uploads only with --push.
 
-    python -m inkling_sre.publish dataset --stage <dir> --add <subset>=<jsonl>... [--push --repo <user>/<name>]
+    python -m inkling_sre.publish dataset --stage <dir> --add <subset>=<jsonl>... [--extra <dest>=<file>...]
+                                          [--notes <markdown>] [--push --repo <user>/<name> [--public_ok]]
     python -m inkling_sre.publish model --stage <dir> --adapter <dir> --base <results.json>... --ours <results.json>...
                                         [--push --repo <user>/<name>]
 
@@ -8,12 +9,14 @@ Subsets whose name starts with `eval` are eval data, every other subset is train
 refuses to stage when:
 - a training row has an eval id, or a near-duplicate eval prompt (`dedupe.check`);
 - a row carries a `license` field outside --licenses (ITBench-derived rows are kept only under apache-2.0);
-- two subsets share a row id.
+- two subsets share a row `id` (derived rows, such as SFT rows, point at their item by `item_id`, which may repeat).
+--extra copies further files (e.g. labels) into the repo without making them subsets; --notes appends a section to
+the card.
 The model command takes eval result files written by `run_eval.py` with the transformers backend (the judged path)
 and refuses any other backend's numbers. It reports mean and spread over seeds; nothing is typed in by hand.
 
 --push creates the repo private (never public) and uploads the staged folder. Scan the staged folder before
-making anything public.
+making anything public. Uploading into a repo that is already public needs --public_ok (an explicit opt-in).
 """
 
 from __future__ import annotations
@@ -54,7 +57,7 @@ def dataset_checks(subsets: dict[str, list[dict]], licenses: set[str], threshold
     seen: dict[str, str] = {}
     for name, rows in subsets.items():
         for r in rows:
-            rid = r.get("id") or r.get("item_id")
+            rid = r.get("id")
             if rid is not None:
                 if rid in seen and seen[rid] != name:
                     problems.append(f"id {rid} in both {seen[rid]} and {name}")
@@ -64,6 +67,8 @@ def dataset_checks(subsets: dict[str, list[dict]], licenses: set[str], threshold
                 problems.append(f"{name}: row {rid} has license {lic!r}")
     ev = [r for n, rows in subsets.items() if is_eval(n) for r in rows]
     tr = [r for n, rows in subsets.items() if not is_eval(n) for r in rows]
+    ev_ids = {r.get("id") for r in ev} - {None}
+    problems += [f"training row points at eval item {r['item_id']}" for r in tr if r.get("item_id") in ev_ids]
     if ev and tr:
         problems += check(ev, tr, threshold)
     return problems
@@ -78,7 +83,7 @@ def describe(rows: list[dict]) -> str:
     return ""
 
 
-def dataset_card(subsets: dict[str, list[dict]], code_url: str) -> str:
+def dataset_card(subsets: dict[str, list[dict]], code_url: str, notes: str = "") -> str:
     configs = "\n".join(f"- config_name: {n}\n  data_files: data/{n}.jsonl" for n in subsets)
     table = "\n".join(f"| `{n}` | {'eval' if is_eval(n) else 'train'} | {len(rows)} | {describe(rows)} |"
                       for n, rows in subsets.items())
@@ -121,7 +126,7 @@ subset was checked against every eval subset (ids, and word 8-gram Jaccard below
 
 {SOURCES}
 Each source keeps its own licence; cite the original work when you use its part of this data.
-"""
+{notes}"""
 
 
 def summarize(paths: list[str]) -> dict:
@@ -189,16 +194,16 @@ Reproduce: `bash inkling_sre/eval/run_eval.sh {base['model']} <seed> [adapter]` 
 {SOURCES}"""
 
 
-def push(stage: Path, repo: str, repo_type: str) -> None:
+def push(stage: Path, repo: str, repo_type: str, public_ok: bool = False) -> None:
     from huggingface_hub import HfApi
 
     api = HfApi()
     api.create_repo(repo, repo_type=repo_type, private=True, exist_ok=True)
     info = api.repo_info(repo, repo_type=repo_type)
-    if not info.private:
-        raise SystemExit(f"{repo} already exists and is public; refusing to upload over it from this script")
+    if not info.private and not public_ok:
+        raise SystemExit(f"{repo} already exists and is public; pass --public_ok to upload into it")
     api.upload_folder(folder_path=str(stage), repo_id=repo, repo_type=repo_type)
-    print(f"uploaded {stage} to {repo_type} {repo} (private)")
+    print(f"uploaded {stage} to {repo_type} {repo} ({'private' if info.private else 'PUBLIC'})")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -208,6 +213,8 @@ def main(argv: list[str] | None = None) -> None:
     d.add_argument("--add", nargs="+", required=True, metavar="SUBSET=JSONL")
     d.add_argument("--licenses", default="apache-2.0,mit")
     d.add_argument("--threshold", type=float, default=0.6)
+    d.add_argument("--extra", nargs="*", default=[], metavar="DEST=FILE", help="more files, not subsets")
+    d.add_argument("--notes", help="markdown file appended to the card")
     m = sub.add_parser("model")
     m.add_argument("--adapter", required=True)
     m.add_argument("--base", nargs="+", required=True, help="run_eval result files of the base model")
@@ -218,6 +225,7 @@ def main(argv: list[str] | None = None) -> None:
         p.add_argument("--code_url", required=True)
         p.add_argument("--repo")
         p.add_argument("--push", action="store_true", help="upload the staged folder (private repo)")
+        p.add_argument("--public_ok", action="store_true", help="allow uploading into a repo that is already public")
     args = ap.parse_args(argv)
 
     stage = Path(args.stage)
@@ -239,7 +247,14 @@ def main(argv: list[str] | None = None) -> None:
         (stage / "data").mkdir(parents=True)
         for name, spec in zip(subsets, args.add):
             shutil.copyfile(spec.partition("=")[2], stage / "data" / f"{name}.jsonl")
-        (stage / "README.md").write_text(dataset_card(subsets, args.code_url), encoding="utf-8")
+        for spec in args.extra:
+            dest, _, src = spec.partition("=")
+            if not src or dest.startswith(("/", "..")) or dest == "README.md":
+                raise SystemExit(f"bad --extra {spec!r}")
+            (stage / dest).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, stage / dest)
+        notes = "\n" + Path(args.notes).read_text(encoding="utf-8") if args.notes else ""
+        (stage / "README.md").write_text(dataset_card(subsets, args.code_url, notes), encoding="utf-8", newline="\n")
         repo_type = "dataset"
         print(f"staged {sum(map(len, subsets.values()))} rows in {len(subsets)} subsets at {stage}")
     else:
@@ -253,7 +268,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.push:
         if not args.repo:
             raise SystemExit("--push needs --repo")
-        push(stage, args.repo, repo_type)
+        push(stage, args.repo, repo_type, args.public_ok)
     else:
         print("dry run: nothing uploaded")
 
