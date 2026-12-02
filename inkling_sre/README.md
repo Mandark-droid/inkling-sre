@@ -60,6 +60,13 @@ template's default effort the model reasons past any practical budget.
 
 Launchers: `launch/modal_app.py` (Modal) and `launch/hf_jobs.py` (Hugging Face Jobs), same steps.
 
+## Publishing
+
+`publish.py` stages the Hub dataset (every subset, with a generated card crediting each source) and the model repo
+(adapter, plus a card whose numbers come only from `run_eval.py` result files of the transformers backend, mean and
+spread over seeds). Staging refuses training rows that overlap eval, rows under a licence outside apache-2.0/MIT,
+and ids repeated across subsets. It uploads only with `--push`, and then to a private repo.
+
 ## Tests
 
 ```bash
