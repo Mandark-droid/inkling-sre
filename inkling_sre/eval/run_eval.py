@@ -22,7 +22,7 @@ from urllib import request as urlrequest
 
 from inkling_sre.reward import score
 
-DEFAULTS = {"temperature": 0.6, "top_p": 0.95, "max_new_tokens": 2048}
+DEFAULTS = {"temperature": 0.6, "top_p": 0.95, "max_new_tokens": 4096, "reasoning_effort": "low"}
 
 
 def load_items(paths: list[str]) -> list[dict]:
@@ -76,6 +76,7 @@ def openai_generator(base_url: str, model: str, seed: int, params: dict, workers
             "top_p": params["top_p"],
             "max_tokens": params["max_new_tokens"],
             "seed": seed,
+            "chat_template_kwargs": {"reasoning_effort": params["reasoning_effort"]},
         }
         req = urlrequest.Request(base_url.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
@@ -83,7 +84,7 @@ def openai_generator(base_url: str, model: str, seed: int, params: dict, workers
             try:
                 with urlrequest.urlopen(req, timeout=1800) as resp:
                     msg = json.loads(resp.read())["choices"][0]["message"]
-                return msg.get("content") or ""
+                return msg.get("content") or ""  # servers return the final text apart from the reasoning
             except Exception:
                 if attempt == 2:
                     raise
@@ -117,12 +118,15 @@ def transformers_generator(model_id: str, adapter: str | None, seed: int, params
         out = []
         for i in range(0, len(prompts), batch_size):
             texts = [tok.apply_chat_template([{"role": "user", "content": p}], tokenize=False,
-                                             add_generation_prompt=True) for p in prompts[i:i + batch_size]]
+                                             add_generation_prompt=True,
+                                             reasoning_effort=params["reasoning_effort"])
+                     for p in prompts[i:i + batch_size]]
             enc = tok(texts, return_tensors="pt", padding=True).to(model.device)
             with torch.no_grad():
                 gen = model.generate(**enc, do_sample=True, temperature=params["temperature"], top_p=params["top_p"],
                                      max_new_tokens=params["max_new_tokens"], pad_token_id=tok.pad_token_id)
-            out += tok.batch_decode(gen[:, enc["input_ids"].shape[1]:], skip_special_tokens=True)
+            # Keep special tokens: the scorer splits Inkling's thinking from its final text on them.
+            out += tok.batch_decode(gen[:, enc["input_ids"].shape[1]:], skip_special_tokens=False)
             print(f"generated {len(out)}/{len(prompts)}", file=sys.stderr, flush=True)
         return out
 

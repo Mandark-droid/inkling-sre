@@ -149,3 +149,15 @@ def test_openrca_two_failures_time_only():
     item = {"benchmark": "openrca", "gold": [{"time": "2021-03-04 14:57:00"}, {"time": "2021-03-04 15:10:00"}]}
     text = "ROOT_CAUSE_TIME: 2021-03-04 15:10:20\nROOT_CAUSE_TIME: 2021-03-04 14:56:30"
     assert score(item, text)["score"] == 1.0
+
+
+def test_parse_reads_only_final_inkling_text_segment():
+    raw = ("<|message_model|><|content_thinking|>Draft: ROOT_CAUSE_COMPONENT: wrong\nFAULT_TYPE: mem<|end_message|>"
+           "<|message_model|><|content_text|>Final.\nROOT_CAUSE_COMPONENT: cartservice\nFAULT_TYPE: delay"
+           "<|end_message|><|content_model_end_sampling|>")
+    assert parse_answer(raw) == [{"component": "cartservice", "reason": "delay"}]
+
+
+def test_parse_thinking_only_has_no_answer():
+    raw = "<|content_thinking|>ROOT_CAUSE_COMPONENT: x\nFAULT_TYPE: cpu"
+    assert parse_answer(raw) == []

@@ -38,10 +38,13 @@ def done_keys(path: Path) -> set[tuple[str, int]]:
     return keys
 
 
-def make_client(base_url: str, api_key: str, model: str, temperature: float, max_tokens: int):
+def make_client(base_url: str, api_key: str, model: str, temperature: float, max_tokens: int,
+                reasoning_effort: str | None = None):
     def call(prompt: str, seed: int) -> dict:
         body = {"model": model, "temperature": temperature, "max_tokens": max_tokens, "seed": seed,
                 "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]}
+        if reasoning_effort:  # only for servers that render the template (vLLM, llama.cpp): our policy sampling
+            body["chat_template_kwargs"] = {"reasoning_effort": reasoning_effort}
         req = urlrequest.Request(base_url.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"})
         for attempt in range(5):
@@ -105,6 +108,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--temperature", type=float, default=0.8)
     ap.add_argument("--max_tokens", type=int, default=4096)
     ap.add_argument("--limit", type=int)
+    ap.add_argument("--reasoning_effort", help="pass as chat_template_kwargs (local vLLM/llama.cpp only)")
     args = ap.parse_args(argv)
 
     # --api_key_env none: a local server (vLLM serving the policy for stage-2 sampling) that needs no key.
@@ -115,7 +119,7 @@ def main(argv: list[str] | None = None) -> None:
         items = [json.loads(l) for l in f if l.strip()][: args.limit]
     if any(it["split"] != "train" for it in items):
         raise SystemExit("teacher data is generated for train items only")
-    call = make_client(args.base_url, key, args.model, args.temperature, args.max_tokens)
+    call = make_client(args.base_url, key, args.model, args.temperature, args.max_tokens, args.reasoning_effort)
     meta = {"provider": args.provider, "model": args.model, "temperature": args.temperature}
     stats = run(items, Path(args.out), call, args.samples, args.workers, meta)
     print(json.dumps(stats))

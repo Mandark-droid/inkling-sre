@@ -16,6 +16,7 @@ use_peft: true
 lora_dropout: 0.0
 lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
 
+reasoning_effort_field: reasoning_effort  # "low", as the eval runs
 dataset:
 - data/inkling-sre/grpo.jsonl
 advantage_method: quantile_norm
