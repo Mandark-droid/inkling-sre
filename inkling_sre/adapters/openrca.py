@@ -65,7 +65,8 @@ SYSTEMS = {
         "desc": "an online-shop microservice system on Kubernetes (OpenRCA Market)",
         "components": _MARKET_COMPONENTS,
         "levels": ("node-* are nodes; <service>-<n> are pods; a bare service name means every pod of that service "
-                   "is faulty. Container metric ids read <node>.<pod>."),
+                   "is faulty. Container metric ids read <node>.<pod>: answer with the pod (e.g. cartservice-1) or the "
+                   "node, never the <node>.<pod> id."),
         "reasons": ["container CPU load", "container memory load", "container network packet retransmission",
                     "container network packet corruption", "container network latency", "container packet loss",
                     "container process termination", "container read I/O load", "container write I/O load",

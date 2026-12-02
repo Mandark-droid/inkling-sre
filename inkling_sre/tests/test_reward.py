@@ -78,9 +78,31 @@ def test_rcaeval_fault_missing_is_malformed():
     assert r["score"] == MALFORMED and not r["format_ok"]
 
 
-def test_rcaeval_more_than_one_answer_uses_first():
+def test_rcaeval_disagreeing_answers_score_zero():
+    # Hedging (two different answers) must not earn credit, or GRPO learns to list several.
     text = block("ts-order-service", "cpu") + "\n" + block("ts-user-service", "mem")
+    assert score(RCAEVAL_ITEM, text) == {"score": 0.0, "strict": False, "format_ok": True}
+
+
+def test_rcaeval_repeated_same_answer_counts_once():
+    text = block("ts-order-service", "cpu") + "\n" + block("ts-order-service", "cpu (CPU stress)")
     assert score(RCAEVAL_ITEM, text)["score"] == 1.0
+
+
+def test_rcaeval_fault_as_displayed_in_prompt():
+    # Seen in a local run: the model copied the label with its description, as the prompt lists it.
+    for fault in ("cpu (CPU stress)", "CPU stress", "**cpu**.", "CPU"):
+        assert score(RCAEVAL_ITEM, block("ts-order-service", fault))["score"] == 1.0, fault
+    assert score(RCAEVAL_ITEM, block("ts-order-service", "mem (memory stress)"))["score"] == 0.5
+
+
+def test_rcaeval_block_missing_fault_is_malformed_even_after_a_good_one():
+    text = block("ts-order-service", "cpu") + "\nROOT_CAUSE_COMPONENT: ts-user-service"
+    assert score(RCAEVAL_ITEM, text)["format_ok"] is False
+
+
+def test_trailing_period_does_not_count():
+    assert score(RCAEVAL_ITEM, block("ts-order-service.", "cpu."))["score"] == 1.0
 
 
 # ---------- OpenRCA (mirrors microsoft/OpenRCA main/evaluate.py) ----------

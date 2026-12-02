@@ -4,12 +4,17 @@ the judges' rerun needs no token.
 An item is {"benchmark": "rcaeval" | "orcabench" | "openrca", "gold": [{"component": ..., "reason": ..., "time": ...}, ...]};
 gold entries carry only the fields the task asks for.
 
-- RCAEval: 1.0 for the right service and fault type, 0.5 for the right service only, 0 otherwise.
+- RCAEval: 1.0 for the right service and fault type, 0.5 for the right service only, 0 otherwise. The fault may be
+  given as the label (`cpu`), its description (`CPU stress`) or both as the prompt shows them (`cpu (CPU stress)`).
+  Exactly one answer is scored: several blocks that disagree score 0 (hedging is not rewarded); repeats of the
+  same answer count once. MALFORMED when there is no block or it lacks the component or the fault.
 - ORCA-bench (training only): as RCAEval; gold "component" may be a list (any one counts), fault = feature flag.
-- OpenRCA: the fraction of scoring points met, as microsoft/OpenRCA main/evaluate.py computes it (component and
-  reason exact after normalisation, time within 60 s, best permutation of predicted entries, zero when the number
-  of predicted entries differs from the gold count).
-- Both: MALFORMED when the answer block is missing or lacks a required field.
+- OpenRCA: the fraction of scoring points met, as microsoft/OpenRCA main/evaluate.py computes it: best permutation
+  of predicted entries, zero when their number differs from the gold count, time within 60 s. MALFORMED only when no
+  answer line is found; a block missing a field just earns no point for it (as in evaluate.py). Deliberate,
+  formatting-only differences from evaluate.py: values compare case-insensitively after stripping markup, quotes and
+  a trailing period (normalize), and the time is the first YYYY-MM-DD HH:MM:SS in its field. On the current prompts
+  the two agree on every one of 110 local completions (audit, 2026-12-02).
 """
 
 import itertools
@@ -17,6 +22,7 @@ import re
 from datetime import datetime
 
 from inkling_sre.answer import normalize, parse_answer
+from inkling_sre.labels import rcaeval_aliases
 
 MALFORMED = -0.2
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -42,14 +48,24 @@ def _result(value: float, format_ok: bool) -> dict:
     return {"score": value, "strict": value == 1.0, "format_ok": format_ok}
 
 
+_ALIASES = rcaeval_aliases(normalize)
+
+
+def _reason(value: str) -> str:
+    return _ALIASES.get(value, value)
+
+
 def _score_rcaeval(gold: list[dict], entries: list[dict]) -> dict:
-    if not entries or "component" not in entries[0] or "reason" not in entries[0]:
+    if not entries or any("component" not in e or "reason" not in e for e in entries):
         return _result(MALFORMED, False)
-    first, truth = entries[0], gold[0]
-    allowed = truth["component"] if isinstance(truth["component"], list) else [truth["component"]]
-    if first["component"] not in {normalize(c) for c in allowed}:
+    answers = {(e["component"], _reason(e["reason"])) for e in entries}
+    if len(answers) > 1:
         return _result(0.0, True)
-    return _result(1.0 if first["reason"] == normalize(truth["reason"]) else 0.5, True)
+    (component, reason), truth = answers.pop(), gold[0]
+    allowed = truth["component"] if isinstance(truth["component"], list) else [truth["component"]]
+    if component not in {normalize(c) for c in allowed}:
+        return _result(0.0, True)
+    return _result(1.0 if reason == _reason(normalize(truth["reason"])) else 0.5, True)
 
 
 def _score_openrca(gold: list[dict], entries: list[dict]) -> dict:

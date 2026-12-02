@@ -6,8 +6,10 @@
 - `transformers` (default): generates inside the Halo image with no server and no token.
 - `openai`: any OpenAI-compatible server (vLLM, llama.cpp) at --base_url; used for development.
 
-Prints and writes one JSON report: per (benchmark, split) the mean score, strict accuracy (score == 1.0) and the
-rate of well-formed answer blocks, plus the headline: strict accuracy over all items.
+Prints and writes one JSON report: per (benchmark, split) the mean score, strict accuracy (score == 1.0), the
+rate of well-formed answer blocks and the rate of generations cut off by the token budget, plus the headline: strict
+accuracy over all items. Each row keeps the raw completion, how it ended and its token count, so a scorer change can
+be re-applied to saved completions without generating again (`--rescore`).
 """
 
 from __future__ import annotations
@@ -50,6 +52,7 @@ def aggregate(items: list[dict], results: list[dict]) -> dict:
             "mean_score": sum(r["score"] for r in rs) / n,
             "strict": sum(r["strict"] for r in rs) / n,
             "format_ok": sum(r["format_ok"] for r in rs) / n,
+            "truncated": sum(bool(r.get("truncated")) for r in rs) / n,
         }
     allr = results
     report["headline_strict"] = sum(r["strict"] for r in allr) / len(allr)
@@ -57,11 +60,22 @@ def aggregate(items: list[dict], results: list[dict]) -> dict:
     return report
 
 
+def _as_generation(g) -> dict:
+    """Backends return {"completion", "truncated", "completion_tokens"}; a bare string (tests) is a completion."""
+    return {"completion": g, "truncated": None, "completion_tokens": None} if isinstance(g, str) else g
+
+
 def evaluate(items: list[dict], generate) -> tuple[dict, list[dict]]:
-    completions = generate([it["prompt"] for it in items])
-    results = [score(it, c) for it, c in zip(items, completions)]
-    rows = [{"id": it["id"], "completion": c, **r} for it, c, r in zip(items, completions, results)]
-    return aggregate(items, results), rows
+    gens = [_as_generation(g) for g in generate([it["prompt"] for it in items])]
+    rows = [{"id": it["id"], **g, **score(it, g["completion"])} for it, g in zip(items, gens)]
+    return aggregate(items, rows), rows
+
+
+def rescore(items: list[dict], rows: list[dict]) -> tuple[dict, list[dict]]:
+    """Apply the current scorer to saved completions (same item order)."""
+    by_id = {it["id"]: it for it in items}
+    rows = [{**r, **score(by_id[r["id"]], r["completion"])} for r in rows]
+    return aggregate([by_id[r["id"]] for r in rows], rows), rows
 
 
 # ---------- backends ----------
@@ -83,15 +97,20 @@ def openai_generator(base_url: str, model: str, seed: int, params: dict, workers
         for attempt in range(3):
             try:
                 with urlrequest.urlopen(req, timeout=1800) as resp:
-                    msg = json.loads(resp.read())["choices"][0]["message"]
-                return msg.get("content") or ""  # servers return the final text apart from the reasoning
+                    data = json.loads(resp.read())
+                choice = data["choices"][0]
+                return {  # servers return the final text apart from the reasoning
+                    "completion": choice["message"].get("content") or "",
+                    "truncated": choice.get("finish_reason") == "length",
+                    "completion_tokens": data.get("usage", {}).get("completion_tokens"),
+                }
             except Exception:
                 if attempt == 2:
                     raise
                 time.sleep(5)
-        return ""
+        return {"completion": "", "truncated": None, "completion_tokens": None}
 
-    def generate(prompts: list[str]) -> list[str]:
+    def generate(prompts: list[str]) -> list[dict]:
         with ThreadPoolExecutor(workers) as pool:
             return list(pool.map(one, prompts))
 
@@ -99,6 +118,8 @@ def openai_generator(base_url: str, model: str, seed: int, params: dict, workers
 
 
 def transformers_generator(model_id: str, adapter: str | None, seed: int, params: dict, batch_size: int = 8):
+    """Left-padded batches. Whether Inkling's looped architecture gives the same greedy output batched as alone is
+    checked on the GPU by the smoke step (--batch_size 1 vs 8 at --temperature 0), not assumed."""
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -113,7 +134,9 @@ def transformers_generator(model_id: str, adapter: str | None, seed: int, params
         model = PeftModel.from_pretrained(model, adapter)
     model.eval()
 
-    def generate(prompts: list[str]) -> list[str]:
+    eos = tok.convert_tokens_to_ids(tok.eos_token)
+
+    def generate(prompts: list[str]) -> list[dict]:
         torch.manual_seed(seed)
         out = []
         for i in range(0, len(prompts), batch_size):
@@ -122,11 +145,18 @@ def transformers_generator(model_id: str, adapter: str | None, seed: int, params
                                              reasoning_effort=params["reasoning_effort"])
                      for p in prompts[i:i + batch_size]]
             enc = tok(texts, return_tensors="pt", padding=True).to(model.device)
+            sample = params["temperature"] > 0
             with torch.no_grad():
-                gen = model.generate(**enc, do_sample=True, temperature=params["temperature"], top_p=params["top_p"],
+                gen = model.generate(**enc, do_sample=sample, temperature=params["temperature"] if sample else None,
+                                     top_p=params["top_p"] if sample else None,
                                      max_new_tokens=params["max_new_tokens"], pad_token_id=tok.pad_token_id)
+            new = gen[:, enc["input_ids"].shape[1]:]
             # Keep special tokens: the scorer splits Inkling's thinking from its final text on them.
-            out += tok.batch_decode(gen[:, enc["input_ids"].shape[1]:], skip_special_tokens=False)
+            texts = tok.batch_decode(new, skip_special_tokens=False)
+            for row, text in zip(new.tolist(), texts):
+                ended = eos in row
+                out.append({"completion": text, "truncated": not ended,
+                            "completion_tokens": row.index(eos) + 1 if ended else len(row)})
             print(f"generated {len(out)}/{len(prompts)}", file=sys.stderr, flush=True)
         return out
 
@@ -144,20 +174,28 @@ def main(argv: list[str] | None = None) -> dict:
     ap.add_argument("--limit", type=int, help="score only the first N items (smoke tests)")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out", default="eval_results.json")
+    ap.add_argument("--batch_size", type=int, default=8, help="transformers backend")
+    ap.add_argument("--rescore", help="saved results JSON: re-apply the current scorer to its completions, no generation")
     for k, v in DEFAULTS.items():
         ap.add_argument(f"--{k}", type=type(v), default=v)
     args = ap.parse_args(argv)
 
     items = load_items(args.data)[: args.limit]
     params = {k: getattr(args, k) for k in DEFAULTS}
-    if args.backend == "openai":
-        gen = openai_generator(args.base_url, args.model, args.seed, params, args.workers)
+    if args.rescore:
+        saved = json.loads(Path(args.rescore).read_text(encoding="utf-8"))
+        report, rows = rescore(items, saved["rows"])
+        report.update({k: saved["report"].get(k) for k in ("model", "adapter", "seed", "backend", "params")})
+        report["rescored_from"] = args.rescore
     else:
-        gen = transformers_generator(args.model, args.adapter, args.seed, params)
-    t = time.time()
-    report, rows = evaluate(items, gen)
-    report.update({"model": args.model, "adapter": args.adapter, "seed": args.seed, "backend": args.backend,
-                   "params": params, "minutes": round((time.time() - t) / 60, 1)})
+        if args.backend == "openai":
+            gen = openai_generator(args.base_url, args.model, args.seed, params, args.workers)
+        else:
+            gen = transformers_generator(args.model, args.adapter, args.seed, params, args.batch_size)
+        t = time.time()
+        report, rows = evaluate(items, gen)
+        report.update({"model": args.model, "adapter": args.adapter, "seed": args.seed, "backend": args.backend,
+                       "params": params, "batch_size": args.batch_size, "minutes": round((time.time() - t) / 60, 1)})
     Path(args.out).write_text(json.dumps({"report": report, "rows": rows}, indent=1), encoding="utf-8")
     print(json.dumps(report, indent=1))
     return report
