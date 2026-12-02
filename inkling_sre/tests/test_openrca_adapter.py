@@ -115,3 +115,8 @@ def test_load_logs_keeps_only_spans_and_templates(tmp_path):
     logs = load_logs(d, [(150, 250)])
     assert logs["ts"].tolist() == [200] and logs["tpl"].tolist() == ["took <n> ms"]
     assert len(load_logs(d)) == 3
+
+
+def test_build_scripts_import():
+    import inkling_sre.build_openrca  # noqa: F401
+    import inkling_sre.build_rcaeval  # noqa: F401
