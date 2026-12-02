@@ -24,7 +24,7 @@ loss_type: dapo
 kl_beta: 0.0
 initial_min_log_prob: -0.5
 max_prompt_length: 3072
-max_completion_length: 2048
+max_completion_length: 4096  # the sampling budget: a whole turn, thinking included
 
 per_device_train_batch_size: 1
 gradient_accumulation_steps: 8

@@ -42,6 +42,26 @@ def final_content(text: str) -> str:
     return re.sub(r"<\|[a-z_0-9]+\|>", "", text)
 
 
+END_SAMPLING = "<|content_model_end_sampling|>"
+
+
+def split_turn(raw: str) -> tuple[str, str] | None:
+    """(thinking, answer text) of one Inkling 2 model turn sampled with its special tokens kept, or None unless the
+    turn is exactly what the chat template writes for an assistant message with those two fields:
+    `<|message_model|><|content_thinking|>T<|end_message|>` (only when T is not empty), then
+    `<|message_model|><|content_text|>C<|end_message|>`, then the end-of-sampling token, which a server may leave off.
+    A turn that renders back byte-identical trains on exactly the tokens the model sampled."""
+    raw = raw.removesuffix(END_SAMPLING)
+    m = re.fullmatch(r"(?:<\|message_model\|><\|content_thinking\|>(.*?)<\|end_message\|>)?"
+                     r"<\|message_model\|><\|content_text\|>(.*?)<\|end_message\|>", raw, re.DOTALL)
+    if not m:
+        return None
+    thinking, text = m.group(1) or "", m.group(2)
+    if "<|" in thinking or "<|" in text or (m.group(1) is not None and not thinking):
+        return None
+    return thinking, text
+
+
 def parse_answer(text: str) -> list[dict]:
     text = final_content(text)
     entries: list[dict] = []

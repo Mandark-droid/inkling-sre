@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib import request as urlrequest
 
+from inkling_sre.answer import final_content, split_turn
 from inkling_sre.reward import score
 
 SYSTEM = ("You are an expert site reliability engineer. Work from the evidence in the digest, keep the reasoning "
@@ -39,12 +40,15 @@ def done_keys(path: Path) -> set[tuple[str, int]]:
 
 
 def make_client(base_url: str, api_key: str, model: str, temperature: float, max_tokens: int,
-                reasoning_effort: str | None = None):
+                reasoning_effort: str | None = None, system: bool = True, raw: bool = False):
     def call(prompt: str, seed: int) -> dict:
+        messages = [{"role": "system", "content": SYSTEM}] if system else []
         body = {"model": model, "temperature": temperature, "max_tokens": max_tokens, "seed": seed,
-                "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]}
+                "messages": messages + [{"role": "user", "content": prompt}]}
         if reasoning_effort:  # only for servers that render the template (vLLM, llama.cpp): our policy sampling
             body["chat_template_kwargs"] = {"reasoning_effort": reasoning_effort}
+        if raw:  # vLLM: keep the turn's special tokens, so thinking and answer split exactly (answer.split_turn)
+            body["skip_special_tokens"] = False
         req = urlrequest.Request(base_url.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"})
         for attempt in range(5):
@@ -52,8 +56,14 @@ def make_client(base_url: str, api_key: str, model: str, temperature: float, max
                 with urlrequest.urlopen(req, timeout=600) as resp:
                     data = json.loads(resp.read())
                 msg = data["choices"][0]["message"]
-                return {"content": msg.get("content") or "", "reasoning": msg.get("reasoning_content") or "",
-                        "usage": data.get("usage", {}), "finish_reason": data["choices"][0].get("finish_reason")}
+                out = {"content": msg.get("content") or "", "reasoning": msg.get("reasoning_content") or "",
+                       "usage": data.get("usage", {}), "finish_reason": data["choices"][0].get("finish_reason")}
+                if raw:
+                    turn = split_turn(out["content"])
+                    out["raw"] = out["content"]
+                    out["turn_ok"] = turn is not None
+                    out["reasoning"], out["content"] = turn if turn else ("", final_content(out["content"]))
+                return out
             except Exception as e:  # rate limits and transient errors
                 if attempt == 4:
                     return {"error": f"{type(e).__name__}: {e}"}
@@ -81,6 +91,8 @@ def run(items: list[dict], out: Path, call, samples: int, workers: int, meta: di
             row = {"item_id": it["id"], "sample": s, "benchmark": it["benchmark"], "split": it["split"],
                    "completion": r["content"], "reasoning": r["reasoning"], "finish_reason": r["finish_reason"],
                    "usage": r["usage"], **sc, **meta}
+            if "raw" in r:
+                row.update(raw=r["raw"], turn_ok=r["turn_ok"])
             with out.open("a", encoding="utf-8", newline="\n") as f:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
             stats["ok"] += 1
@@ -109,6 +121,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--max_tokens", type=int, default=4096)
     ap.add_argument("--limit", type=int)
     ap.add_argument("--reasoning_effort", help="pass as chat_template_kwargs (local vLLM/llama.cpp only)")
+    ap.add_argument("--no_system", action="store_true",
+                    help="send the user turn alone, as the eval and the GRPO rows do (policy sampling)")
+    ap.add_argument("--raw", action="store_true",
+                    help="vLLM serving Inkling 2: keep special tokens and store thinking and answer apart (policy)")
     args = ap.parse_args(argv)
 
     # --api_key_env none: a local server (vLLM serving the policy for stage-2 sampling) that needs no key.
@@ -119,7 +135,8 @@ def main(argv: list[str] | None = None) -> None:
         items = [json.loads(l) for l in f if l.strip()][: args.limit]
     if any(it["split"] != "train" for it in items):
         raise SystemExit("teacher data is generated for train items only")
-    call = make_client(args.base_url, key, args.model, args.temperature, args.max_tokens, args.reasoning_effort)
+    call = make_client(args.base_url, key, args.model, args.temperature, args.max_tokens, args.reasoning_effort,
+                       system=not args.no_system, raw=args.raw)
     meta = {"provider": args.provider, "model": args.model, "temperature": args.temperature}
     stats = run(items, Path(args.out), call, args.samples, args.workers, meta)
     print(json.dumps(stats))
