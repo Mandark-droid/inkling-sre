@@ -6,6 +6,11 @@ scorer, and append them to a JSONL file. Resumable: (item id, sample index) pair
 
 Every row records provider, model, sampling settings, token usage and the score, so the published dataset can
 state `generated_with` and the spend can be logged. Only open-weight teachers are used for the public set.
+
+Spend cap: with --price_in/--price_out (USD per million tokens) and --budget_usd, each call reserves its worst case
+(prompt estimate + max_tokens) before it is sent and is skipped if that could pass the cap; actual cost is then
+booked. --ledger names a JSON file shared by successive runs (e.g. one per teacher model), so the cap is on their
+total, not per run. Run the models one after another when they share a ledger.
 """
 
 from __future__ import annotations
@@ -73,7 +78,40 @@ def make_client(base_url: str, api_key: str, model: str, temperature: float, max
     return call
 
 
-def run(items: list[dict], out: Path, call, samples: int, workers: int, meta: dict) -> dict:
+class Budget:
+    """A spend cap across calls (and, through the ledger file, across runs). Thread-safe."""
+
+    def __init__(self, price_in: float, price_out: float, cap: float, max_tokens: int, ledger: Path | None = None):
+        self.pin, self.pout, self.cap, self.max_tokens, self.ledger = price_in / 1e6, price_out / 1e6, cap, max_tokens, ledger
+        self.spent = json.loads(ledger.read_text())["spent_usd"] if ledger and ledger.exists() else 0.0
+        self.reserved = 0.0
+        self.skipped = 0
+        self.lock = threading.Lock()
+
+    def worst(self, prompt: str) -> float:
+        return (len(prompt) / 2 + 200) * self.pin + self.max_tokens * self.pout  # 2 chars/token: a high estimate
+
+    def reserve(self, prompt: str) -> float | None:
+        w = self.worst(prompt)
+        with self.lock:
+            if self.spent + self.reserved + w > self.cap:
+                self.skipped += 1
+                return None
+            self.reserved += w
+            return w
+
+    def book(self, w: float, usage: dict) -> float:
+        cost = usage.get("prompt_tokens", 0) * self.pin + usage.get("completion_tokens", 0) * self.pout
+        with self.lock:
+            self.reserved -= w
+            self.spent += cost
+            if self.ledger:
+                self.ledger.write_text(json.dumps({"spent_usd": self.spent, "cap_usd": self.cap}))
+        return cost
+
+
+def run(items: list[dict], out: Path, call, samples: int, workers: int, meta: dict,
+        budget: Budget | None = None) -> dict:
     done = done_keys(out)
     jobs = [(it, s) for it in items for s in range(samples) if (it["id"], s) not in done]
     lock = threading.Lock()
@@ -81,7 +119,11 @@ def run(items: list[dict], out: Path, call, samples: int, workers: int, meta: di
 
     def work(job):
         it, s = job
+        w = budget.reserve(it["prompt"]) if budget else None
+        if budget and w is None:
+            return
         r = call(it["prompt"], s)
+        cost = budget.book(w, r.get("usage", {})) if budget else None
         with lock:
             if "error" in r:
                 stats["errors"] += 1
@@ -91,6 +133,8 @@ def run(items: list[dict], out: Path, call, samples: int, workers: int, meta: di
             row = {"item_id": it["id"], "sample": s, "benchmark": it["benchmark"], "split": it["split"],
                    "completion": r["content"], "reasoning": r["reasoning"], "finish_reason": r["finish_reason"],
                    "usage": r["usage"], **sc, **meta}
+            if cost is not None:
+                row["cost_usd"] = cost
             if "raw" in r:
                 row.update(raw=r["raw"], turn_ok=r["turn_ok"])
             with out.open("a", encoding="utf-8", newline="\n") as f:
@@ -104,6 +148,8 @@ def run(items: list[dict], out: Path, call, samples: int, workers: int, meta: di
 
     with ThreadPoolExecutor(workers) as pool:
         list(pool.map(work, jobs))
+    if budget:
+        stats.update(spent_usd=round(budget.spent, 6), skipped_for_budget=budget.skipped)
     return stats
 
 
@@ -125,7 +171,17 @@ def main(argv: list[str] | None = None) -> None:
                     help="send the user turn alone, as the eval and the GRPO rows do (policy sampling)")
     ap.add_argument("--raw", action="store_true",
                     help="vLLM serving Inkling 2: keep special tokens and store thinking and answer apart (policy)")
+    ap.add_argument("--price_in", type=float, help="USD per million prompt tokens (with --budget_usd)")
+    ap.add_argument("--price_out", type=float, help="USD per million completion tokens (with --budget_usd)")
+    ap.add_argument("--budget_usd", type=float, help="hard cap on spend; with --ledger, across runs")
+    ap.add_argument("--ledger", help="JSON file holding the spend shared by runs under one cap")
     args = ap.parse_args(argv)
+    budget = None
+    if args.budget_usd is not None:
+        if args.price_in is None or args.price_out is None:
+            raise SystemExit("--budget_usd needs --price_in and --price_out")
+        budget = Budget(args.price_in, args.price_out, args.budget_usd, args.max_tokens,
+                        Path(args.ledger) if args.ledger else None)
 
     # --api_key_env none: a local server (vLLM serving the policy for stage-2 sampling) that needs no key.
     key = "" if args.api_key_env.lower() == "none" else os.environ.get(args.api_key_env)
@@ -138,7 +194,7 @@ def main(argv: list[str] | None = None) -> None:
     call = make_client(args.base_url, key, args.model, args.temperature, args.max_tokens, args.reasoning_effort,
                        system=not args.no_system, raw=args.raw)
     meta = {"provider": args.provider, "model": args.model, "temperature": args.temperature}
-    stats = run(items, Path(args.out), call, args.samples, args.workers, meta)
+    stats = run(items, Path(args.out), call, args.samples, args.workers, meta, budget)
     print(json.dumps(stats))
 
 
