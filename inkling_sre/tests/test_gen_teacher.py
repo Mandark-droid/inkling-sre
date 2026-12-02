@@ -42,3 +42,10 @@ def test_budget_caps_total_across_runs(tmp_path):
     tight = Budget(1.0, 10.0, cap=b2.spent + 0.001, max_tokens=100, ledger=ledger)
     s2 = run(ITEMS, tmp_path / "b.jsonl", fake_call, samples=4, workers=1, meta={}, budget=tight)
     assert s2["skipped_for_budget"] == 4 and s2["ok"] == 0  # one worst case would pass the cap
+
+
+def test_split_chunks_reads_mistral_thinking():
+    from inkling_sre.gen_teacher import split_chunks
+    c = [{"type": "thinking", "thinking": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]},
+         {"type": "text", "text": "ANSWER"}]
+    assert split_chunks(c) == ("ANSWER", "ab") and split_chunks("plain") == ("plain", "") and split_chunks(None) == ("", "")
