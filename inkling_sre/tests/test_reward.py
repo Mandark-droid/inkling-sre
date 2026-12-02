@@ -1,0 +1,126 @@
+"""Tests for the answer parser and the scorer shared by the GRPO reward and the eval."""
+
+from inkling_sre.answer import parse_answer
+from inkling_sre.reward import MALFORMED, score
+
+RCAEVAL_ITEM = {
+    "benchmark": "rcaeval",
+    "gold": [{"component": "ts-order-service", "reason": "cpu"}],
+}
+
+
+def block(component=None, fault=None, time=None):
+    lines = ["Some reasoning about the telemetry.", ""]
+    if component is not None:
+        lines.append(f"ROOT_CAUSE_COMPONENT: {component}")
+    if fault is not None:
+        lines.append(f"FAULT_TYPE: {fault}")
+    if time is not None:
+        lines.append(f"ROOT_CAUSE_TIME: {time}")
+    return "\n".join(lines)
+
+
+# ---------- parser ----------
+
+
+def test_parse_single_entry():
+    entries = parse_answer(block("ts-order-service", "cpu"))
+    assert entries == [{"component": "ts-order-service", "reason": "cpu"}]
+
+
+def test_parse_ignores_thinking_segment():
+    text = "<think>ROOT_CAUSE_COMPONENT: wrong</think>\n" + block("adservice", "mem")
+    assert parse_answer(text) == [{"component": "adservice", "reason": "mem"}]
+
+
+def test_parse_multiple_entries_each_component_starts_one():
+    text = block("a", "cpu") + "\n" + block("b", "mem")
+    assert parse_answer(text) == [
+        {"component": "a", "reason": "cpu"},
+        {"component": "b", "reason": "mem"},
+    ]
+
+
+def test_parse_normalizes_case_quotes_and_markup():
+    text = "**ROOT_CAUSE_COMPONENT:** `TS-Order-Service`\nfault_type:  \"CPU\" "
+    assert parse_answer(text) == [{"component": "ts-order-service", "reason": "cpu"}]
+
+
+def test_parse_nothing():
+    assert parse_answer("I think it is the order service.") == []
+
+
+# ---------- RCAEval ----------
+
+
+def test_rcaeval_both_correct():
+    r = score(RCAEVAL_ITEM, block("ts-order-service", "cpu"))
+    assert r["score"] == 1.0 and r["strict"] and r["format_ok"]
+
+
+def test_rcaeval_service_only():
+    r = score(RCAEVAL_ITEM, block("ts-order-service", "mem"))
+    assert r["score"] == 0.5 and not r["strict"]
+
+
+def test_rcaeval_fault_only_earns_nothing():
+    r = score(RCAEVAL_ITEM, block("ts-user-service", "cpu"))
+    assert r["score"] == 0.0
+
+
+def test_rcaeval_malformed():
+    r = score(RCAEVAL_ITEM, "It is the order service, cpu.")
+    assert r["score"] == MALFORMED and not r["format_ok"]
+
+
+def test_rcaeval_fault_missing_is_malformed():
+    r = score(RCAEVAL_ITEM, block("ts-order-service"))
+    assert r["score"] == MALFORMED and not r["format_ok"]
+
+
+def test_rcaeval_more_than_one_answer_uses_first():
+    text = block("ts-order-service", "cpu") + "\n" + block("ts-user-service", "mem")
+    assert score(RCAEVAL_ITEM, text)["score"] == 1.0
+
+
+# ---------- OpenRCA (mirrors microsoft/OpenRCA main/evaluate.py) ----------
+
+OPENRCA_ONE = {
+    "benchmark": "openrca",
+    "gold": [{"component": "Tomcat01", "reason": "high CPU usage", "time": "2021-03-04 14:57:00"}],
+}
+
+
+def test_openrca_all_three():
+    r = score(OPENRCA_ONE, block("Tomcat01", "high CPU usage", "2021-03-04 14:57:30"))
+    assert r["score"] == 1.0 and r["strict"]
+
+
+def test_openrca_time_outside_one_minute():
+    r = score(OPENRCA_ONE, block("Tomcat01", "high CPU usage", "2021-03-04 14:58:01"))
+    assert abs(r["score"] - 2 / 3) < 1e-9 and not r["strict"]
+
+
+def test_openrca_only_scores_the_fields_gold_asks_for():
+    item = {"benchmark": "openrca", "gold": [{"component": "Tomcat01"}]}
+    assert score(item, block("tomcat01"))["score"] == 1.0
+
+
+def test_openrca_count_mismatch_scores_zero():
+    item = {"benchmark": "openrca", "gold": [{"component": "a"}, {"component": "b"}]}
+    assert score(item, block("a"))["score"] == 0.0
+
+
+def test_openrca_best_permutation():
+    item = {"benchmark": "openrca", "gold": [{"component": "a", "reason": "x"}, {"component": "b", "reason": "y"}]}
+    text = block("b", "y") + "\n" + block("a", "x")
+    assert score(item, text)["score"] == 1.0
+
+
+def test_openrca_bad_time_format_fails_that_point():
+    r = score(OPENRCA_ONE, block("Tomcat01", "high CPU usage", "yesterday"))
+    assert abs(r["score"] - 2 / 3) < 1e-9
+
+
+def test_openrca_malformed():
+    assert score(OPENRCA_ONE, "no block here")["score"] == MALFORMED
