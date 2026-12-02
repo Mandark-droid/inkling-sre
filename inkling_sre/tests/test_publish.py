@@ -45,6 +45,23 @@ def test_dataset_refuses_leak_and_bad_license(tmp_path):
     assert any("license" in p for p in problems) and any("jaccard" in p for p in problems)
 
 
+def test_dataset_derived_rows_extra_files_and_notes(tmp_path):
+    tr = write(tmp_path / "tr.jsonl", [item("a", "alpha " + WORDS)])
+    ev = write(tmp_path / "ev.jsonl", [item("c", "something else entirely about cart latency")])
+    sft = write(tmp_path / "sft.jsonl", [{"item_id": "a", "messages": [{"role": "user", "content": "alpha " + WORDS}]}])
+    lab = tmp_path / "lab.jsonl"
+    lab.write_text("{}\n", encoding="utf-8")
+    notes = tmp_path / "n.md"
+    notes.write_text("## Teacher rows\nsix teachers\n", encoding="utf-8")
+    stage = tmp_path / "stage"
+    publish.main(["dataset", "--stage", str(stage), "--code_url", "u", "--add", f"train_items={tr}",
+                  f"sft_teacher={sft}", f"eval_x={ev}", "--extra", f"labels/l.jsonl={lab}", "--notes", str(notes)])
+    assert (stage / "labels" / "l.jsonl").exists() and "## Teacher rows" in (stage / "README.md").read_text("utf-8")
+    bad = [{"item_id": "c", "messages": [{"role": "user", "content": "zz"}]}]
+    assert any("eval item c" in p for p in publish.dataset_checks(
+        {"sft": bad, "eval_x": publish.read_jsonl(tmp_path / "ev.jsonl")}, {"mit"}, 0.6))
+
+
 def report(tmp_path, name, backend, seed, strict):
     rep = {"backend": backend, "seed": seed, "model": "m/base", "adapter": None, "n_items": 2,
            "params": {"max_new_tokens": 4096, "temperature": 0.6}, "headline_strict": strict,
