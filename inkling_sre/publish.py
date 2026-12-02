@@ -35,6 +35,8 @@ SOURCES = """\
 | [OpenRCA](https://github.com/microsoft/OpenRCA) (Xu et al., ICLR 2025) | train + eval items | code MIT; data as published by its authors |
 | [ORCA-bench](https://github.com/ORCA-bench/ORCA-bench) (arXiv 2607.28545) | training items only | code Apache-2.0; data as published by its authors |
 | [ITBench](https://github.com/IBM/ITBench) (IBM) derived rows | SFT only | rows under apache-2.0 only, per-row `license` field |
+
+The ITBench-derived rows were regenerated with open-weight models; each row's `generator` field names the model.
 """
 
 
@@ -98,7 +100,7 @@ configs:
 
 # inkling-sre data
 
-Root-cause analysis of microservice incidents, as used to post-train Inkling-2-Mini with Halo. Each item is one
+Root-cause analysis of microservice incidents, built to post-train Inkling-2-Mini with Halo. Each item is one
 incident: a compact, deterministic digest of the telemetry around it, the candidate components and the allowed
 fault labels. The answer is a fixed block (`ROOT_CAUSE_COMPONENT`, `FAULT_TYPE`, and `ROOT_CAUSE_TIME` where the
 OpenRCA task asks for it), scored exactly by `reward.py` in the code repository: no judge.
