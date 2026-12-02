@@ -1,0 +1,14 @@
+# Reward terms for scripts/before_training/score_offline_grpo.py: the White Circle term only. Its scores are added to
+# the task reward by inkling_sre/build_training.py grpo --whitecircle <scored> --wc_weight 0.25.
+# Create the policies first (prints the environment's rewards block):
+#   WHITECIRCLE_API_KEY=... halo run create-whitecircle-policies --environment-id <id> \
+#     --policies inkling_sre/configs/whitecircle-policies.json
+# then put the environment id below and run:
+#   WHITECIRCLE_API_KEY=... python scripts/before_training/score_offline_grpo.py inkling_sre/configs/whitecircle-reward.yaml \
+#     --input data/inkling-sre/grpo.jsonl --output data/inkling-sre/grpo_wc.jsonl
+rewards:
+  - source: whitecircle
+    name: rca_report
+    environment_id: SET_ME
+    view: final
+    on_error: neutral

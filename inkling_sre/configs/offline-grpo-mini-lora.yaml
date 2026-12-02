@@ -1,0 +1,42 @@
+# inkling-sre stage 2: offline GRPO (LoRA) on the SFT model, one H200.
+# Environmental GRPO is refused on Mini (no adapter sync), so the policy samples K answers per train item offline
+# (inkling_sre/sample_policy.py), the shared scorer (+ White Circle term) scores them, and this trains on the groups.
+# RISK: Halo documents offline GRPO for decoder-only text models and has not run it on Inkling-2-Mini; the first GPU
+# job checks it on a few rows before any full run.
+# model_name_or_path: the SFT adapter merged into the base (scripts/after_training/merge_peft_adapters.py).
+# Launch:
+#   CUDA_VISIBLE_DEVICES=0 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+#     python scripts/training/grpo/offline.py inkling_sre/configs/offline-grpo-mini-lora.yaml --report_to=none
+
+model_name_or_path: checkpoints/inkling-sre-sft-merged
+pad_token: "<|endoftext|>"
+moe_balancing: none
+
+use_peft: true
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+
+dataset:
+- data/inkling-sre/grpo.jsonl
+advantage_method: quantile_norm
+loss_type: dapo
+kl_beta: 0.0
+initial_min_log_prob: -0.5
+max_prompt_length: 3072
+max_completion_length: 2048
+
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 8
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+learning_rate: 2.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 3
+num_train_epochs: 1.0
+seed: 0
+
+output_dir: checkpoints/inkling-sre-grpo
+save_strategy: steps
+save_steps: 20
+save_total_limit: 2
+logging_steps: 1

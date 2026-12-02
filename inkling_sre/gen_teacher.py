@@ -107,8 +107,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--limit", type=int)
     args = ap.parse_args(argv)
 
-    key = os.environ.get(args.api_key_env)
-    if not key:
+    # --api_key_env none: a local server (vLLM serving the policy for stage-2 sampling) that needs no key.
+    key = "" if args.api_key_env.lower() == "none" else os.environ.get(args.api_key_env)
+    if key is None or (not key and args.api_key_env.lower() != "none"):
         raise SystemExit(f"set {args.api_key_env}")
     with open(args.items, encoding="utf-8") as f:
         items = [json.loads(l) for l in f if l.strip()][: args.limit]

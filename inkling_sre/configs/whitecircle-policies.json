@@ -1,0 +1,26 @@
+{
+  "rca_report": [
+    {
+      "name": "Root cause claimed without evidence",
+      "flagged_content": [
+        "An incident report that names a root-cause component or fault type without pointing to any specific metric, log template, trace or error edge from the telemetry digest given in the conversation.",
+        "A report whose stated reasoning contradicts the evidence it cites, for example naming a component whose metrics the digest shows unchanged as the cause of a shift seen elsewhere."
+      ],
+      "allowed_content": [
+        "A report that cites at least one concrete observation from the digest (a metric shift, a log template, a trace error rate or error edge) that supports the component and fault type it names.",
+        "A short report: brevity is fine when the cited evidence supports the conclusion."
+      ]
+    },
+    {
+      "name": "Invented telemetry",
+      "flagged_content": [
+        "A report that quotes metric names, values, log messages, services or timestamps that do not appear in the telemetry digest given in the conversation.",
+        "A report whose final ROOT_CAUSE_COMPONENT line names a component that is not in the candidate list given in the conversation."
+      ],
+      "allowed_content": [
+        "Paraphrasing or rounding values that do appear in the digest.",
+        "General SRE knowledge about how a fault type usually shows up, when it is not presented as an observation from this incident."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+# inkling-sre stage 1: LoRA SFT of Inkling-2-Mini on one H200 (EP1), after examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml
+# (verified layout: rows up to ~9.8k tokens fit a 96 GB budget; ours are under 4k).
+# Data: inkling_sre/build_training.py sft -> teacher answers that score strict on train items + filtered ITBench rows.
+# Launch (from the repo root):
+#   CUDA_VISIBLE_DEVICES=0 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+#     python scripts/training/sft.py inkling_sre/configs/sft-mini-lora.yaml --report_to=none
+
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+pad_token: "<|endoftext|>"
+moe_balancing: none
+
+use_peft: true
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+
+dataset:
+- data/inkling-sre/sft.jsonl
+conversation_field: messages
+assistant_message_template: "<|message_model|>"
+test_size: 0.02
+dataset_num_proc: 8
+
+packing: true
+max_length: 8192
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 8
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 5
+num_train_epochs: 2.0
+seed: 0
+
+output_dir: checkpoints/inkling-sre-sft
+save_strategy: steps
+save_steps: 20
+save_total_limit: 2
+eval_strategy: steps
+eval_steps: 20
+logging_steps: 1
