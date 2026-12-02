@@ -1,0 +1,88 @@
+"""Frozen train/eval splits. Run once; the output is committed and never regenerated after training starts.
+
+RCAEval:
+- Train Ticket (tt) is the held-out system: none of its cases is trained on. A stratified subset forms the
+  `eval_heldout_system` split; the rest of tt is unused.
+- Online Boutique (ob) and Sock Shop (ss) are split by group, a group being every case with the same
+  (system, root-cause service, fault) across RE1-RE3, so repetitions of one fault never straddle the split.
+  About one group in six goes to `eval_in_dist`, chosen by a stable hash, keeping at least one group of each
+  (system, fault) in `train`.
+
+Usage: python -m inkling_sre.splits rcaeval <path to RCAEval cases.parquet> <out.json>
+"""
+
+import hashlib
+import json
+import sys
+
+HELDOUT_SYSTEM = "tt"
+EVAL_GROUP_FRACTION = 1 / 6
+HELDOUT_EVAL_CASES = 80
+SALT = "inkling-sre-2026-12-02"
+
+
+def _rank(key: str) -> str:
+    return hashlib.sha256(f"{SALT}:{key}".encode()).hexdigest()
+
+
+def split_rcaeval(cases: list[dict]) -> dict:
+    groups: dict[tuple, list[str]] = {}
+    heldout: list[dict] = []
+    for c in cases:
+        if c["system"] == HELDOUT_SYSTEM:
+            heldout.append(c)
+        else:
+            groups.setdefault((c["system"], c["root_cause_service"], c["fault"]), []).append(c["case"])
+
+    by_system_fault: dict[tuple, list[tuple]] = {}
+    for key in groups:
+        by_system_fault.setdefault((key[0], key[2]), []).append(key)
+
+    eval_groups = set()
+    for keys in by_system_fault.values():
+        keys = sorted(keys, key=lambda k: _rank("/".join(k)))
+        n_eval = min(round(len(keys) * EVAL_GROUP_FRACTION), len(keys) - 1)
+        eval_groups.update(keys[:n_eval])
+
+    train = sorted(c for k, v in groups.items() if k not in eval_groups for c in v)
+    eval_in = sorted(c for k, v in groups.items() if k in eval_groups for c in v)
+
+    # Held-out system: stratified by fault, proportional, chosen by stable hash.
+    by_fault: dict[str, list[str]] = {}
+    for c in heldout:
+        by_fault.setdefault(c["fault"], []).append(c["case"])
+    eval_held = []
+    for fault, names in sorted(by_fault.items()):
+        names = sorted(names, key=_rank)
+        take = max(1, round(len(names) * HELDOUT_EVAL_CASES / len(heldout)))
+        eval_held.extend(names[:take])
+
+    return {
+        "benchmark": "rcaeval",
+        "rule": __doc__.split("Usage:")[0].strip(),
+        "salt": SALT,
+        "train": train,
+        "eval_in_dist": eval_in,
+        "eval_heldout_system": sorted(eval_held),
+        "unused_heldout_system": sorted(c["case"] for c in heldout if c["case"] not in set(eval_held)),
+        "eval_groups": sorted("/".join(k) for k in eval_groups),
+    }
+
+
+def main(argv: list[str]) -> None:
+    benchmark, src, out = argv
+    if benchmark != "rcaeval":
+        raise SystemExit(f"unknown benchmark {benchmark}")
+    import pandas as pd  # build-time only; the eval does not import this module
+
+    cases = pd.read_parquet(src)[["case", "system", "root_cause_service", "fault"]].to_dict("records")
+    result = split_rcaeval(cases)
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(result, f, indent=1)
+        f.write("\n")
+    for k in ("train", "eval_in_dist", "eval_heldout_system", "unused_heldout_system"):
+        print(k, len(result[k]))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
