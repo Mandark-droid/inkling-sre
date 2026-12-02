@@ -1,0 +1,124 @@
+"""Generate teacher trajectories for training items through any OpenAI-compatible API, score each with the shared
+scorer, and append them to a JSONL file. Resumable: (item id, sample index) pairs already in the output are skipped.
+
+    python -m inkling_sre.gen_teacher --items <train jsonl> --out <samples jsonl> --model <teacher> \
+        --base_url <provider /v1 URL> --api_key_env <ENV VAR NAME> [--samples 4] [--workers 8]
+
+Every row records provider, model, sampling settings, token usage and the score, so the published dataset can
+state `generated_with` and the spend can be logged. Only open-weight teachers are used for the public set.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib import request as urlrequest
+
+from inkling_sre.reward import score
+
+SYSTEM = ("You are an expert site reliability engineer. Work from the evidence in the digest, keep the reasoning "
+          "short and concrete, and finish with the answer block exactly as instructed.")
+
+
+def done_keys(path: Path) -> set[tuple[str, int]]:
+    if not path.exists():
+        return set()
+    keys = set()
+    with path.open(encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                r = json.loads(line)
+                keys.add((r["item_id"], r["sample"]))
+    return keys
+
+
+def make_client(base_url: str, api_key: str, model: str, temperature: float, max_tokens: int):
+    def call(prompt: str, seed: int) -> dict:
+        body = {"model": model, "temperature": temperature, "max_tokens": max_tokens, "seed": seed,
+                "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]}
+        req = urlrequest.Request(base_url.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"})
+        for attempt in range(5):
+            try:
+                with urlrequest.urlopen(req, timeout=600) as resp:
+                    data = json.loads(resp.read())
+                msg = data["choices"][0]["message"]
+                return {"content": msg.get("content") or "", "reasoning": msg.get("reasoning_content") or "",
+                        "usage": data.get("usage", {}), "finish_reason": data["choices"][0].get("finish_reason")}
+            except Exception as e:  # rate limits and transient errors
+                if attempt == 4:
+                    return {"error": f"{type(e).__name__}: {e}"}
+                time.sleep(2 ** attempt * 3)
+        return {"error": "unreachable"}
+
+    return call
+
+
+def run(items: list[dict], out: Path, call, samples: int, workers: int, meta: dict) -> dict:
+    done = done_keys(out)
+    jobs = [(it, s) for it in items for s in range(samples) if (it["id"], s) not in done]
+    lock = threading.Lock()
+    stats = {"jobs": len(jobs), "ok": 0, "errors": 0, "strict": 0, "prompt_tokens": 0, "completion_tokens": 0}
+
+    def work(job):
+        it, s = job
+        r = call(it["prompt"], s)
+        with lock:
+            if "error" in r:
+                stats["errors"] += 1
+                print("error", it["id"], s, r["error"][:200], file=sys.stderr)
+                return
+            sc = score(it, r["content"])
+            row = {"item_id": it["id"], "sample": s, "benchmark": it["benchmark"], "split": it["split"],
+                   "completion": r["content"], "reasoning": r["reasoning"], "finish_reason": r["finish_reason"],
+                   "usage": r["usage"], **sc, **meta}
+            with out.open("a", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            stats["ok"] += 1
+            stats["strict"] += sc["strict"]
+            stats["prompt_tokens"] += r["usage"].get("prompt_tokens", 0)
+            stats["completion_tokens"] += r["usage"].get("completion_tokens", 0)
+            if stats["ok"] % 20 == 0:
+                print(json.dumps(stats), file=sys.stderr, flush=True)
+
+    with ThreadPoolExecutor(workers) as pool:
+        list(pool.map(work, jobs))
+    return stats
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--items", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--model", required=True)
+    ap.add_argument("--base_url", required=True)
+    ap.add_argument("--api_key_env", required=True)
+    ap.add_argument("--provider", required=True, help="name recorded in generated_with, e.g. nebius")
+    ap.add_argument("--samples", type=int, default=4)
+    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--temperature", type=float, default=0.8)
+    ap.add_argument("--max_tokens", type=int, default=4096)
+    ap.add_argument("--limit", type=int)
+    args = ap.parse_args(argv)
+
+    key = os.environ.get(args.api_key_env)
+    if not key:
+        raise SystemExit(f"set {args.api_key_env}")
+    with open(args.items, encoding="utf-8") as f:
+        items = [json.loads(l) for l in f if l.strip()][: args.limit]
+    if any(it["split"] != "train" for it in items):
+        raise SystemExit("teacher data is generated for train items only")
+    call = make_client(args.base_url, key, args.model, args.temperature, args.max_tokens)
+    meta = {"provider": args.provider, "model": args.model, "temperature": args.temperature}
+    stats = run(items, Path(args.out), call, args.samples, args.workers, meta)
+    print(json.dumps(stats))
+
+
+if __name__ == "__main__":
+    main()
