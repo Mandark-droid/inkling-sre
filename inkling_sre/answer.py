@@ -4,7 +4,8 @@
     FAULT_TYPE: <label>
     ROOT_CAUSE_TIME: <YYYY-MM-DD HH:MM:SS>     (OpenRCA only)
 
-Each ROOT_CAUSE_COMPONENT line starts a new entry, so a report may name several root causes. Anything before a
+A field that repeats starts a new entry, so a report may name several root causes, each as its own block, with the
+lines of a block in any order. Anything before a
 closing </think> tag is ignored. Standard library only: this runs inside the judges' rerun.
 """
 
@@ -34,7 +35,7 @@ def parse_answer(text: str) -> list[dict]:
     for key, value in _LINE.findall(text):
         field = FIELDS[key.lower()]
         value = normalize(value)
-        if field == "component" or not entries:
+        if not entries or field in entries[-1]:
             entries.append({})
         entries[-1][field] = value
     return entries
