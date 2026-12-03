@@ -1,6 +1,8 @@
 # inkling-sre stage 1: LoRA SFT of Inkling-2-Mini on one H200 (EP1), after examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml
-# (verified layout: rows up to ~9.8k tokens fit a 96 GB budget; ours are under 4k).
-# Data: inkling_sre/build_training.py sft -> teacher answers that score strict on train items + filtered ITBench rows.
+# (verified layout: rows up to ~9.8k tokens fit a 96 GB budget; ours are at most 7.4k).
+# Data: inkling_sre/build_training.py sft -> teacher answers (with thinking) that score strict on train items, each
+# trained turn at most 4,000 Inkling tokens (eval generates up to 4,096), + labeler-filtered ITBench rows.
+# Checked offline with scripts/before_training/prepare_dataset.py (same knobs): no row dropped or cut.
 # Launch (from the repo root):
 #   CUDA_VISIBLE_DEVICES=0 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
 #     python scripts/training/sft.py inkling_sre/configs/sft-mini-lora.yaml --report_to=none

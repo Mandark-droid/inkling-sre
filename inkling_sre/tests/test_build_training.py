@@ -92,3 +92,18 @@ def test_flagged_answer_is_replaced_by_the_next_one():
     first = build_sft(ITEMS, samples, [], per_item=1)
     again = build_sft(ITEMS, samples, [], per_item=1, flagged={label_key(first[0])})
     assert len(again) == 1 and label_key(again[0]) != label_key(first[0])
+
+
+def test_sft_drops_answers_over_the_completion_limit_and_takes_the_next():
+    words = lambda t: len(t.split())
+    samples = [{**s("a", 0, 1.0, "x " * 5), "reasoning": "w " * 10}, {**s("a", 1, 1.0, "short"), "reasoning": "ok"}]
+    rows = build_sft(ITEMS, samples, [], per_item=1, max_completion_tokens=8, count_tokens=words)
+    assert [r["messages"][1]["content"] for r in rows] == ["short"]
+
+
+def test_sft_labeled_only_skips_answers_the_labeler_never_saw():
+    import zlib
+    samples = [{**s("a", 0, 1.0, "one"), "reasoning": "r"}, {**s("a", 1, 1.0, "two"), "reasoning": "r"}]
+    seen = {f"a#{zlib.crc32(b'two'):08x}"}
+    rows = build_sft(ITEMS, samples, [], per_item=2, labeled=seen)
+    assert [r["messages"][1]["content"] for r in rows] == ["two"]
