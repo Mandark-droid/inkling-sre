@@ -94,4 +94,7 @@ SCORERS = {"rcaeval": _score_rcaeval, "orcabench": _score_rcaeval, "cloudopsbenc
 
 
 def score(item: dict, completion: str) -> dict:
+    if item["benchmark"] == "itbench":  # free-text answer: key terms of the reference (itbench_teacher.py)
+        from inkling_sre.itbench_teacher import score_itbench
+        return score_itbench(item["gold"], completion)
     return SCORERS[item["benchmark"]](item["gold"], parse_answer(completion))
