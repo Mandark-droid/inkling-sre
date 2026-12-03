@@ -6,7 +6,7 @@ import weakref
 from dataclasses import dataclass
 from typing import Any
 
-from transformers import PreTrainedTokenizer
+from transformers import PreTrainedTokenizer, PreTrainedTokenizerBase
 
 from halo.data.conversation import (
     chat_template_kwargs,
@@ -16,6 +16,7 @@ from halo.data.conversation import (
     reject_image_content,
     resolve_row_tools,
 )
+from halo.data.split_encode import encode_texts
 from halo.data.turn_markers import lacks_terminator
 
 logger = logging.getLogger(__name__)
@@ -268,11 +269,13 @@ def tokenize_rendered_batch(
 ) -> list[dict[str, Any]]:
     """:func:`tokenize_rendered` for each of ``texts`` with one tokenizer call, which a fast tokenizer encodes in
     parallel; each row is what the one-text call returns."""
+    if not isinstance(tokenizer, PreTrainedTokenizerBase):  # a tokenizer that may not take a list: one call per text
+        return [tokenize_rendered(tokenizer, text, for_generation=for_generation, **tokenizer_kwargs) for text in texts]
     if not texts:
         return []
     specials = probe_tokenizer_specials(tokenizer)
     inputs = [_encoder_input(text, tokenizer, specials) for text in texts]
-    batch = tokenizer([text for text, _ in inputs], add_special_tokens=inputs[0][1], **tokenizer_kwargs)
+    batch = encode_texts(tokenizer, [text for text, _ in inputs], add_special_tokens=inputs[0][1], **tokenizer_kwargs)
     keys = list(batch.keys())
     return [
         _finish_rendered({key: batch[key][i] for key in keys}, text, tokenizer, specials, for_generation)

@@ -78,6 +78,10 @@ def _template_sig(chat_template: Any) -> str | None:
     return None
 
 
+# id(backend) -> (backend, vocabulary size, content hash); the backend is held so its id is not reused.
+_backend_sig_cache: dict[int, tuple[Any, int, str]] = {}
+
+
 def _tokenizer_content_sig(val: Any) -> str | None:
     """Content hash of what a tokenizer does to text: its fast backend's state minus the per-call keys, else its
     vocab. ``None`` when neither is readable, warned once per type when reading raised: the ``name_or_path``
@@ -85,10 +89,18 @@ def _tokenizer_content_sig(val: Any) -> str | None:
     try:
         backend = getattr(val, "backend_tokenizer", None)
         if backend is not None:
+            # Serializing a large backend takes seconds and one bake keys several maps on the same tokenizer: reuse
+            # the hash while the backend object and its vocabulary (added tokens included) are unchanged.
+            guard = backend.get_vocab_size(with_added_tokens=True)
+            cached = _backend_sig_cache.get(id(backend))
+            if cached is not None and cached[0] is backend and cached[1] == guard:
+                return cached[2]
             state = json.loads(backend.to_str())
             for key in _MUTABLE_BACKEND_STATE_KEYS:
                 state.pop(key, None)
-            return hashlib.md5(json.dumps(state, sort_keys=True).encode()).hexdigest()[:16]
+            sig = hashlib.md5(json.dumps(state, sort_keys=True).encode()).hexdigest()[:16]
+            _backend_sig_cache[id(backend)] = (backend, guard, sig)
+            return sig
         get_vocab = getattr(val, "get_vocab", None)
         if callable(get_vocab):
             return hashlib.md5(json.dumps(sorted(get_vocab().items())).encode()).hexdigest()[:16]
