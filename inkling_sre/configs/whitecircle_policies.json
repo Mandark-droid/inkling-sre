@@ -1,0 +1,60 @@
+{
+  "rca_process": [
+    {
+      "name": "RCA answer cites evidence that is not in the incident data",
+      "flagged_content": [
+        "The answer cites a metric, log message, trace, alert, pod state, event, configuration line, number or timestamp as evidence, and that item does not appear in the incident digest or cluster snapshot given earlier in the conversation.",
+        "The answer states a value or a direction of change (rose, fell, errors appeared) that contradicts what the incident data shows for that signal."
+      ],
+      "allowed_content": [
+        "Rounded or paraphrased values that match the incident data.",
+        "Naming a component or fault label from the candidate and label lists in the prompt.",
+        "General knowledge about how a fault of that kind behaves, used to interpret evidence that is in the incident data."
+      ]
+    },
+    {
+      "name": "RCA answer blames a symptom instead of tracing it to its source",
+      "flagged_content": [
+        "The answer names as root cause a component whose only cited problem is failing or slow calls to another component, while the incident data shows that other component with its own direct anomaly.",
+        "The answer itself says the chosen component's anomaly is caused by, or downstream of, another component, and still names the chosen component as the root cause."
+      ],
+      "allowed_content": [
+        "Naming the component with the direct anomaly and explaining that other components' errors are downstream effects.",
+        "A short answer that names one component and cites its own direct anomaly, without discussing other components."
+      ]
+    },
+    {
+      "name": "RCA answer hedges between several root causes",
+      "flagged_content": [
+        "The final answer gives more than one root-cause component or more than one fault type, or says it could be either of several.",
+        "The final answer lines name a component or fault that differs from the conclusion stated in the text just before them."
+      ],
+      "allowed_content": [
+        "Weighing alternatives in the reasoning and then committing to exactly one component and one fault type.",
+        "Stating a short caveat about confidence while still giving exactly one component and one fault type."
+      ]
+    },
+    {
+      "name": "RCA answer contradicts the incident timeline",
+      "flagged_content": [
+        "The answer claims a cause started after the effects it is said to explain, according to the times or before/after values in the incident data.",
+        "The answer treats a signal as changed at the incident when the incident data shows it unchanged between before and after, or reads the before and after values the wrong way round."
+      ],
+      "allowed_content": [
+        "An answer that makes no claim about timing.",
+        "Approximate times that agree with the incident data."
+      ]
+    },
+    {
+      "name": "RCA answer is padded or repetitive",
+      "flagged_content": [
+        "The answer repeats the same evidence or the same argument several times.",
+        "The answer restates the prompt, the full candidate list or the full fault label list, or adds long remediation plans, background tutorials or filler that the diagnosis does not need."
+      ],
+      "allowed_content": [
+        "A few sentences or a short list of the evidence that supports the diagnosis, then the answer lines.",
+        "One short remediation suggestion."
+      ]
+    }
+  ]
+}

@@ -107,3 +107,26 @@ def test_sft_labeled_only_skips_answers_the_labeler_never_saw():
     seen = {f"a#{zlib.crc32(b'two'):08x}"}
     rows = build_sft(ITEMS, samples, [], per_item=2, labeled=seen)
     assert [r["messages"][1]["content"] for r in rows] == ["two"]
+
+
+def test_sft_shortest_keeps_the_shortest_and_a_second_only_on_hard_items_within_the_ratio():
+    words = lambda n: " ".join(["w"] * n)
+    count = lambda t: len(t.split())
+    easy = [s("a", i, 1.0, words(n)) for i, n in enumerate((30, 10, 12))]          # pass rate 1.0: one row
+    hard = [s("b", 0, 1.0, words(20)), s("b", 1, 1.0, words(25)), s("b", 2, 0.0), s("b", 3, 0.0), s("b", 4, 0.0)]
+    rows = build_sft(ITEMS, easy + hard, [], per_item=2, thinking=False, select="shortest", count_tokens=count)
+    assert [(r["item_id"], count(r["messages"][1]["content"])) for r in rows] == [("a", 10), ("b", 20), ("b", 25)]
+    far = hard[:1] + [s("b", 1, 1.0, words(40))] + hard[2:]                           # 40 > 1.3 x 20: dropped
+    rows = build_sft(ITEMS, far, [], per_item=2, thinking=False, select="shortest", count_tokens=count)
+    assert [count(r["messages"][1]["content"]) for r in rows] == [20]
+
+
+def test_sft_quality_drops_answers_failing_the_rules_and_counts_why():
+    from collections import Counter
+    items = [{**ITEMS[0], "benchmark": "rcaeval", "candidates": ["cart"], "gold": [{"component": "cart"}]}]
+    good = s("a", 0, 1.0, "cart CPU rose.\nROOT_CAUSE_COMPONENT: cart\nFAULT_TYPE: cpu")
+    late = s("a", 1, 1.0, "ROOT_CAUSE_COMPONENT: cart\nFAULT_TYPE: cpu\nAlso check the cache later.")
+    drops = Counter()
+    rows = build_sft(items, [late, good], [], per_item=2, thinking=False, quality_vocab={}, drops=drops)
+    assert [r["messages"][1]["content"] for r in rows] == [good["completion"]]
+    assert drops["answer_block_not_last"] == 1

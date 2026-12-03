@@ -30,7 +30,10 @@ import argparse
 import json
 import random
 import zlib
+from collections import Counter
 from pathlib import Path
+
+from inkling_sre import quality
 
 REASONING_EFFORT = "low"  # the level the eval runs at (inkling_sre/eval/run_eval.py); Halo's reasoning_effort_field
 
@@ -65,11 +68,29 @@ def select_itbench(rows: list[dict], types: set[str], cap: int, seed: int = 0) -
     return pool if len(pool) <= cap else sorted(random.Random(seed).sample(pool, cap), key=lambda r: r["id"])
 
 
+def teacher_pass_rates(samples: list[dict]) -> dict[str, float]:
+    """Per item, the fraction of finished teacher samples that score strict."""
+    done: dict[str, list[bool]] = {}
+    for s in samples:
+        if s.get("finish_reason") in (None, "stop"):
+            done.setdefault(s["item_id"], []).append(bool(s["strict"]))
+    return {k: sum(v) / len(v) for k, v in done.items()}
+
+
 def build_sft(items: list[dict], samples: list[dict], itbench: list[dict], per_item: int,
               thinking: bool = True, max_total_tokens: int | None = None, flagged: set[str] = frozenset(),
-              max_completion_tokens: int | None = None, count_tokens=None, labeled: set[str] | None = None) -> list[dict]:
+              max_completion_tokens: int | None = None, count_tokens=None, labeled: set[str] | None = None,
+              select: str = "first", quality_vocab: dict | None = None, drops: Counter | None = None,
+              second_below: float = 0.5, second_ratio: float = 1.3) -> list[dict]:
+    """select="first": per item the first strict answers in a teacher order fixed per item. select="shortest" (D8):
+    the answer with the fewest student tokens (thinking + answer); a second one only on items the teachers solve less
+    than `second_below` of the time and only if it is at most `second_ratio` times as long. quality_vocab applies the
+    D3/D4 checks (inkling_sre/quality.py); every drop reason is counted in `drops`."""
     by_id = {it["id"]: it for it in items}
-    rows, seen, count = [], set(), {}
+    drops = drops if drops is not None else Counter()
+    rates = teacher_pass_rates(samples)
+    candidates: dict[str, list[tuple]] = {}
+    seen = set()
     # per item: sample 0 of every teacher before any sample 1, teachers in an order that varies by item (fixed by a
     # hash), so the kept answers spread over the teachers instead of favouring one
     order = lambda s: (s["item_id"], s["sample"], zlib.crc32(f"{s['item_id']}|{s.get('model', '')}".encode()))
@@ -79,29 +100,59 @@ def build_sft(items: list[dict], samples: list[dict], itbench: list[dict], per_i
             continue
         reasoning = (s.get("reasoning") or "").strip()
         if thinking and not reasoning:
+            drops["no_thinking"] += 1
             continue
         u = s.get("usage") or {}
         if max_total_tokens and u.get("prompt_tokens", 0) + u.get("completion_tokens", 0) > max_total_tokens:
+            drops["over_max_total_tokens"] += 1
             continue
         text = s["completion"].strip()
-        # the trained turn (thinking + answer) must fit the eval's generation limit, or the model learns answers the
-        # eval would cut; counted with the student's tokenizer, since teachers' usage counts use their own
-        if max_completion_tokens and count_tokens(reasoning if thinking else "") + count_tokens(text) > max_completion_tokens:
-            continue
-        if (s["item_id"], text) in seen or count.get(s["item_id"], 0) >= per_item:
-            continue
-        key = f"{s['item_id']}#{zlib.crc32(text.encode()):08x}"  # label_key of the row it would make
-        if key in flagged or (labeled is not None and key not in labeled):
+        if (s["item_id"], text) in seen:
             continue
         seen.add((s["item_id"], text))
-        count[s["item_id"]] = count.get(s["item_id"], 0) + 1
-        rows.append({
-            "messages": [{"role": "user", "content": it["prompt"]},
-                         {"role": "assistant", "content": text, **({"reasoning_content": reasoning} if thinking else {})}],
-            "reasoning_effort": REASONING_EFFORT,
-            "source": f"{it['source']} / teacher {s.get('provider')}: {s.get('model')}",
-            "item_id": s["item_id"],
-        })
+        if quality_vocab is not None:
+            reasons = quality.check(it, s, quality_vocab)
+            if reasons:
+                drops.update(reasons)
+                continue
+        # the trained turn (thinking + answer) must fit the eval's generation limit, or the model learns answers the
+        # eval would cut; counted with the student's tokenizer, since teachers' usage counts use their own
+        n_tokens = None
+        if count_tokens:
+            n_tokens = count_tokens(reasoning if thinking else "") + count_tokens(text)
+        if max_completion_tokens and n_tokens > max_completion_tokens:
+            drops["over_completion_tokens"] += 1
+            continue
+        key = f"{s['item_id']}#{zlib.crc32(text.encode()):08x}"  # label_key of the row it would make
+        if key in flagged:
+            drops["judge_flagged"] += 1
+            continue
+        if labeled is not None and key not in labeled:
+            drops["not_labeled"] += 1
+            continue
+        candidates.setdefault(s["item_id"], []).append((n_tokens, s, text, reasoning))
+
+    rows = []
+    for item_id, cands in candidates.items():
+        if select == "shortest":
+            cands = sorted(cands, key=lambda c: c[0])
+            keep = cands[:1]
+            if per_item >= 2 and len(cands) > 1 and rates.get(item_id, 0) < second_below \
+                    and cands[1][0] <= second_ratio * cands[0][0]:
+                keep.append(cands[1])
+        else:
+            keep = cands[:per_item]
+        drops["not_selected"] += len(cands) - len(keep)
+        it = by_id[item_id]
+        for _, s, text, reasoning in keep:
+            rows.append({
+                "messages": [{"role": "user", "content": it["prompt"]},
+                             {"role": "assistant", "content": text,
+                              **({"reasoning_content": reasoning} if thinking else {})}],
+                "reasoning_effort": REASONING_EFFORT,
+                "source": f"{it['source']} / teacher {s.get('provider')}: {s.get('model')}",
+                "item_id": s["item_id"],
+            })
     for r in itbench:
         rows.append({"messages": r["messages"], "reasoning_effort": REASONING_EFFORT,
                      "source": f"ITBench ({r['source']})", "item_id": r["id"]})
@@ -178,13 +229,20 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--labeled_only", action="store_true",
                     help="keep only teacher answers the --drop_labels labeler checked (no unlabeled fill-ins)")
     ap.add_argument("--tokenizer", default="thinkingmachines/Inkling-2-Mini", help="counts --max_completion_tokens")
+    ap.add_argument("--select", choices=("first", "shortest"), default="first",
+                    help="per item: first strict answers, or the shortest (D8, needs --max_completion_tokens)")
+    ap.add_argument("--quality", action="store_true", help="drop answers failing the D3/D4 checks (quality.py)")
+    ap.add_argument("--drops_out", help="write the drop reasons (counts) as JSON here")
     args = ap.parse_args(argv)
     items, samples = read_jsonl(args.items), read_jsonl(args.samples)
     if args.kind == "sft":
         itb = select_itbench(read_jsonl([args.itbench]), set(args.itbench_types.split(",")), args.itbench_cap)             if args.itbench else []
         labels = read_jsonl(args.drop_labels) if args.drop_labels else []
+        drops = Counter()
         flagged = {l["id"] for l in labels if l.get("ok") is False}
         count = None
+        if args.select == "shortest" and not args.max_completion_tokens:
+            ap.error("--select shortest counts tokens: give --max_completion_tokens")
         if args.max_completion_tokens:
             from transformers import AutoTokenizer
             tok = AutoTokenizer.from_pretrained(args.tokenizer)
@@ -192,7 +250,12 @@ def main(argv: list[str] | None = None) -> None:
         rows = build_sft(items, samples, itb, args.per_item, thinking=not args.no_thinking,
                          max_total_tokens=args.max_total_tokens, flagged=flagged,
                          max_completion_tokens=args.max_completion_tokens, count_tokens=count,
-                         labeled={l["id"] for l in labels if l.get("ok") is not None} if args.labeled_only else None)
+                         labeled={l["id"] for l in labels if l.get("ok") is not None} if args.labeled_only else None,
+                         select=args.select, drops=drops,
+                         quality_vocab=quality.component_vocabulary(items) if args.quality else None)
+        print("drops:", dict(drops))
+        if args.drops_out:
+            Path(args.drops_out).write_text(json.dumps(dict(drops), indent=1), encoding="utf-8")
         if labels:  # flagged teacher answers were passed over above (the next answer of the item fills in)
             rows, n = drop_flagged(rows, labels)
             print(f"{len(flagged)} flagged; dropped {n} more after selection")
