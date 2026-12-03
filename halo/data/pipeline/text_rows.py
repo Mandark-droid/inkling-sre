@@ -11,6 +11,7 @@ from halo.data.chat_render import (
     render_conversation,
     tokenize_rendered,
     tokenize_training_conversation,
+    tokenize_training_conversations,
 )
 from halo.data.conversation import (
     TEMPLATE_COLUMN_KNOBS,
@@ -119,9 +120,12 @@ def build_chat_row_processor(
     reasoning_effort_field: str | None = None,
     *,
     eos_token_ids: frozenset[int],
+    batched: bool = False,
 ) -> Callable[[dict[str, Any]], dict[str, Any]]:
     """A row map that chat-templates and tokenizes; a row over ``max_length`` becomes the typed rejection row.
-    ``eos_token_ids`` are the model's terminators, which decide whether a training row's last turn is closed."""
+    ``eos_token_ids`` are the model's terminators, which decide whether a training row's last turn is closed.
+    ``batched``: a map over batches (``map(batched=True)``) that tokenizes a batch's training rows with one tokenizer
+    call, row for row the same output."""
     none_example = build_rejection_row(tokenizer, truncation=True, padding=False, max_length=max_length)
     knobs = {
         "conversation_field": conversation_field,
@@ -149,7 +153,23 @@ def build_chat_row_processor(
             return none_example.copy()
         return tokenized
 
-    return process_row
+    if not batched:
+        return process_row
+    tokenize_rows = functools.partial(tokenize_training_conversations, tokenizer, eos_token_ids=eos_token_ids, **knobs)
+
+    def process_batch(batch: dict[str, list[Any]]) -> dict[str, list[Any]]:
+        rows = [dict(zip(batch, values)) for values in zip(*batch.values())]
+        if add_generation_prompt:
+            results = [process_row(row) for row in rows]
+        else:
+            conversations = [resolve_json_value(row[conversation_field]) for row in rows]
+            results = [
+                none_example.copy() if len(encoded["input_ids"]) > max_length else encoded
+                for encoded in tokenize_rows(conversations, rows)
+            ]
+        return {key: [result[key] for result in results] for key in results[0]} if results else {}
+
+    return process_batch
 
 
 def build_text_row_processor(

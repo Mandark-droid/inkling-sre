@@ -258,11 +258,37 @@ def tokenize_rendered(tokenizer: PreTrainedTokenizer, text: str, *, for_generati
     ``for_generation`` strips the appended suffix so a prompt never ends on a terminator; a training row drops it only
     as a duplicate of a render terminator that survived truncation."""
     specials = probe_tokenizer_specials(tokenizer)
+    text_in, add_special_tokens = _encoder_input(text, tokenizer, specials)
+    encoded = tokenizer(text_in, add_special_tokens=add_special_tokens, **tokenizer_kwargs)
+    return _finish_rendered(encoded, text, tokenizer, specials, for_generation)
+
+
+def tokenize_rendered_batch(
+    tokenizer: PreTrainedTokenizer, texts: list[str], *, for_generation: bool = False, **tokenizer_kwargs
+) -> list[dict[str, Any]]:
+    """:func:`tokenize_rendered` for each of ``texts`` with one tokenizer call, which a fast tokenizer encodes in
+    parallel; each row is what the one-text call returns."""
+    if not texts:
+        return []
+    specials = probe_tokenizer_specials(tokenizer)
+    inputs = [_encoder_input(text, tokenizer, specials) for text in texts]
+    batch = tokenizer([text for text, _ in inputs], add_special_tokens=inputs[0][1], **tokenizer_kwargs)
+    keys = list(batch.keys())
+    return [
+        _finish_rendered({key: batch[key][i] for key in keys}, text, tokenizer, specials, for_generation)
+        for i, text in enumerate(texts)
+    ]
+
+
+def _encoder_input(text: str, tokenizer: PreTrainedTokenizer, specials: _TokenizerSpecials) -> tuple[str, bool]:
+    """The text the tokenizer encodes and ``add_special_tokens``: a post-processor prepending BOS gets the text with
+    its rendered BOS stripped, any other the text verbatim, with specials only when it appends a suffix."""
     if specials.adds_leading_bos:
-        encoded = tokenizer(_strip_leading_bos(text, tokenizer), add_special_tokens=True, **tokenizer_kwargs)
-    else:
-        add_special_tokens = bool(specials.trailing_special_ids)
-        encoded = tokenizer(text, add_special_tokens=add_special_tokens, **tokenizer_kwargs)
+        return _strip_leading_bos(text, tokenizer), True
+    return text, bool(specials.trailing_special_ids)
+
+
+def _finish_rendered(encoded, text: str, tokenizer: PreTrainedTokenizer, specials: _TokenizerSpecials, for_generation):
     render_terminated = (
         bool(specials.trailing_special_ids)
         and text.rstrip().endswith(specials.trailing_special_text)
@@ -384,4 +410,21 @@ def tokenize_training_conversation(
     encoded = tokenize_rendered(tokenizer, rendered, truncation=False, padding=False)
     with_tools = resolve_row_tools(row, render_kwargs.get("tools_field")) is not None
     close_final_assistant_turn(encoded, conversation, tokenizer, eos_token_ids, with_tools=with_tools)
+    return encoded
+
+
+def tokenize_training_conversations(
+    tokenizer: PreTrainedTokenizer,
+    conversations: list[list[dict[str, Any]]],
+    rows: list[dict[str, Any]],
+    eos_token_ids: frozenset[int],
+    **render_kwargs,
+) -> list[dict[str, Any]]:
+    """:func:`tokenize_training_conversation` for each conversation and its row, rendered one by one and tokenized
+    with one call (:func:`tokenize_rendered_batch`)."""
+    rendered = [render_conversation(tokenizer, c, row, **render_kwargs) for c, row in zip(conversations, rows)]
+    encoded = tokenize_rendered_batch(tokenizer, rendered, truncation=False, padding=False)
+    for row_encoded, conversation, row in zip(encoded, conversations, rows):
+        with_tools = resolve_row_tools(row, render_kwargs.get("tools_field")) is not None
+        close_final_assistant_turn(row_encoded, conversation, tokenizer, eos_token_ids, with_tools=with_tools)
     return encoded
