@@ -208,8 +208,9 @@ def render(app, view, t0, minutes):
 def instructions(candidates):
     return "\n".join([
         "You are an SRE on call for this GenAI application. Find the root cause of the incident from the telemetry "
-        "above. Provider-side failures belong to the provider/... component, model and prompt choices to the llm/... "
-        "call site, GPU and serving-engine problems to the model_server/... component. If nothing is wrong beyond "
+        "above. Provider-side failures belong to the provider/... component; model choice, prompt content and prompt "
+        "caching to the llm/... call site; how an agent runs (its loop, which tools it picks) to the agent/... "
+        "component; GPU and serving-engine problems to the model_server/... component. If nothing is wrong beyond "
         "normal noise, answer none for both lines.",
         "Reason briefly from the evidence, then end your answer with exactly these two lines:",
         "ROOT_CAUSE_COMPONENT: <one component from the candidate list, or none>",
