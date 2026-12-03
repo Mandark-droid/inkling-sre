@@ -216,3 +216,10 @@ def test_split_turn_refuses_what_the_template_would_not_write():
     assert split_turn(TURN.replace("ANSWER<|end_message|>", "A<|end_message|><|message_model|><|content_text|>B"
                                    "<|end_message|>")) is None  # two text segments
     assert split_turn("THINK ANSWER") is None  # special tokens stripped by the server
+
+
+def test_cloudopsbench_scored_like_rcaeval():
+    item = {"benchmark": "cloudopsbench", "gold": [{"component": "node/worker-01", "reason": "containerd_unavailable"}]}
+    assert score(item, block("node/worker-01", "containerd_unavailable"))["score"] == 1.0
+    assert score(item, block("node/worker-01", "kubelet_unavailable"))["score"] == 0.5
+    assert score(item, block("app/frontend", "containerd_unavailable"))["score"] == 0.0

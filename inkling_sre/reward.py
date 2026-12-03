@@ -1,7 +1,7 @@
 """Deterministic scorer, used both as the GRPO reward and by the eval. Standard library only, no model calls, so
 the judges' rerun needs no token.
 
-An item is {"benchmark": "rcaeval" | "orcabench" | "openrca", "gold": [{"component": ..., "reason": ..., "time": ...}, ...]};
+An item is {"benchmark": "rcaeval" | "orcabench" | "cloudopsbench" | "openrca", "gold": [{"component": ..., "reason": ..., "time": ...}, ...]};
 gold entries carry only the fields the task asks for.
 
 - RCAEval: 1.0 for the right service and fault type, 0.5 for the right service only, 0 otherwise. The fault may be
@@ -9,6 +9,8 @@ gold entries carry only the fields the task asks for.
   Exactly one answer is scored: several blocks that disagree score 0 (hedging is not rewarded); repeats of the
   same answer count once. MALFORMED when there is no block or it lacks the component or the fault.
 - ORCA-bench (training only): as RCAEval; gold "component" may be a list (any one counts), fault = feature flag.
+- Cloud-OpsBench (training only): as RCAEval; component = fault object (`app/<service>`, `namespace/<ns>`,
+  `node/<name>`), fault = the benchmark's root-cause label.
 - OpenRCA: the fraction of scoring points met, as microsoft/OpenRCA main/evaluate.py computes it: best permutation
   of predicted entries, zero when their number differs from the gold count, time within 60 s. MALFORMED only when no
   answer line is found; a block missing a field just earns no point for it (as in evaluate.py). Deliberate,
@@ -87,7 +89,8 @@ def _score_openrca(gold: list[dict], entries: list[dict]) -> dict:
     return _result(best / points, True)
 
 
-SCORERS = {"rcaeval": _score_rcaeval, "orcabench": _score_rcaeval, "openrca": _score_openrca}
+SCORERS = {"rcaeval": _score_rcaeval, "orcabench": _score_rcaeval, "cloudopsbench": _score_rcaeval,
+           "openrca": _score_openrca}
 
 
 def score(item: dict, completion: str) -> dict:
