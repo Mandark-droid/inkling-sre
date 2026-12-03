@@ -66,7 +66,8 @@ def select_itbench(rows: list[dict], types: set[str], cap: int, seed: int = 0) -
 
 
 def build_sft(items: list[dict], samples: list[dict], itbench: list[dict], per_item: int,
-              thinking: bool = True, max_total_tokens: int | None = None, flagged: set[str] = frozenset()) -> list[dict]:
+              thinking: bool = True, max_total_tokens: int | None = None, flagged: set[str] = frozenset(),
+              max_completion_tokens: int | None = None, count_tokens=None, labeled: set[str] | None = None) -> list[dict]:
     by_id = {it["id"]: it for it in items}
     rows, seen, count = [], set(), {}
     # per item: sample 0 of every teacher before any sample 1, teachers in an order that varies by item (fixed by a
@@ -83,9 +84,14 @@ def build_sft(items: list[dict], samples: list[dict], itbench: list[dict], per_i
         if max_total_tokens and u.get("prompt_tokens", 0) + u.get("completion_tokens", 0) > max_total_tokens:
             continue
         text = s["completion"].strip()
+        # the trained turn (thinking + answer) must fit the eval's generation limit, or the model learns answers the
+        # eval would cut; counted with the student's tokenizer, since teachers' usage counts use their own
+        if max_completion_tokens and count_tokens(reasoning if thinking else "") + count_tokens(text) > max_completion_tokens:
+            continue
         if (s["item_id"], text) in seen or count.get(s["item_id"], 0) >= per_item:
             continue
-        if f"{s['item_id']}#{zlib.crc32(text.encode()):08x}" in flagged:  # label_key of the row it would make
+        key = f"{s['item_id']}#{zlib.crc32(text.encode()):08x}"  # label_key of the row it would make
+        if key in flagged or (labeled is not None and key not in labeled):
             continue
         seen.add((s["item_id"], text))
         count[s["item_id"]] = count.get(s["item_id"], 0) + 1
@@ -167,14 +173,26 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--no_thinking", action="store_true", help="SFT on the visible answer only")
     ap.add_argument("--drop_labels", nargs="*", default=[], help="label.py outputs; rows marked ok=false are dropped")
     ap.add_argument("--max_total_tokens", type=int, default=7400, help="~90%% of the SFT config's max_length 8192")
+    ap.add_argument("--max_completion_tokens", type=int,
+                    help="drop answers whose thinking + answer exceed this many student tokens (eval max_new_tokens 4096)")
+    ap.add_argument("--labeled_only", action="store_true",
+                    help="keep only teacher answers the --drop_labels labeler checked (no unlabeled fill-ins)")
+    ap.add_argument("--tokenizer", default="thinkingmachines/Inkling-2-Mini", help="counts --max_completion_tokens")
     args = ap.parse_args(argv)
     items, samples = read_jsonl(args.items), read_jsonl(args.samples)
     if args.kind == "sft":
         itb = select_itbench(read_jsonl([args.itbench]), set(args.itbench_types.split(",")), args.itbench_cap)             if args.itbench else []
         labels = read_jsonl(args.drop_labels) if args.drop_labels else []
         flagged = {l["id"] for l in labels if l.get("ok") is False}
+        count = None
+        if args.max_completion_tokens:
+            from transformers import AutoTokenizer
+            tok = AutoTokenizer.from_pretrained(args.tokenizer)
+            count = lambda t: len(tok(t, add_special_tokens=False)["input_ids"]) if t else 0
         rows = build_sft(items, samples, itb, args.per_item, thinking=not args.no_thinking,
-                         max_total_tokens=args.max_total_tokens, flagged=flagged)
+                         max_total_tokens=args.max_total_tokens, flagged=flagged,
+                         max_completion_tokens=args.max_completion_tokens, count_tokens=count,
+                         labeled={l["id"] for l in labels if l.get("ok") is not None} if args.labeled_only else None)
         if labels:  # flagged teacher answers were passed over above (the next answer of the item fills in)
             rows, n = drop_flagged(rows, labels)
             print(f"{len(flagged)} flagged; dropped {n} more after selection")
