@@ -3,6 +3,9 @@
 import logging
 from typing import Any
 
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
 from datasets import Dataset, DatasetDict
 
 from halo.runtime.ranks import is_local_main_process
@@ -61,6 +64,36 @@ def is_valid_example(row: dict[str, Any], filter_field: str = "input_ids") -> bo
         return False
     mask = row.get("attention_mask")
     return mask is None or any(mask)
+
+
+def _is_integer_list(arrow_type: pa.DataType) -> bool:
+    return (pa.types.is_list(arrow_type) or pa.types.is_large_list(arrow_type)) and pa.types.is_integer(
+        arrow_type.value_type
+    )
+
+
+def has_integer_list_columns(schema: pa.Schema, filter_field: str = "input_ids") -> bool:
+    """Whether :func:`valid_example_mask` applies: ``filter_field`` and any ``attention_mask`` hold integer lists."""
+    names = schema.names
+    return (
+        filter_field in names
+        and _is_integer_list(schema.field(filter_field).type)
+        and ("attention_mask" not in names or _is_integer_list(schema.field("attention_mask").type))
+    )
+
+
+def valid_example_mask(batch: pa.Table, filter_field: str = "input_ids") -> list[bool]:
+    """:func:`is_valid_example` for each row of an Arrow batch whose columns are integer lists, read from the Arrow
+    buffers: a non-empty ``filter_field`` and an ``attention_mask``, where present, with a nonzero entry."""
+    ids = batch.column(filter_field).combine_chunks()
+    keep = pc.fill_null(pc.greater(pc.list_value_length(ids), 0), False).to_numpy(zero_copy_only=False)
+    if "attention_mask" in batch.column_names:
+        mask = batch.column("attention_mask").combine_chunks()
+        nonzero = pc.not_equal(pc.list_flatten(mask), 0).to_numpy(zero_copy_only=False)
+        parents = pc.list_parent_indices(mask).to_numpy(zero_copy_only=False)
+        any_nonzero = np.bincount(parents, weights=nonzero, minlength=len(mask)) > 0
+        keep &= any_nonzero | mask.is_null().to_numpy(zero_copy_only=False)
+    return keep.tolist()
 
 
 def dataset_total_size(dataset: Dataset | DatasetDict) -> int:
