@@ -169,6 +169,7 @@ def _row_processor(
         max_length=config.max_length,
         add_generation_prompt=False,
         eos_token_ids=eos_token_ids,
+        batched=True,
         **text_render_kwargs(config),
     )
 
@@ -236,8 +237,8 @@ def tokenize_dataset(
         _row_processor(config, tokenizer, eos_token_ids),
         desc=f"tokenizing {split_name}",
         num_proc=resolve_map_num_proc(config.num_proc),
-        # The raw-text processor tokenizes a whole batch per call (build_text_row_processor).
-        batched=config.mode == "text",
+        # Both processors tokenize a whole batch per tokenizer call.
+        batched=True,
         # Every source column goes, as at runtime: a source `labels` column would otherwise be baked as targets.
         remove_columns=list(dataset.column_names),
     )
