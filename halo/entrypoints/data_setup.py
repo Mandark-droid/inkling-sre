@@ -649,13 +649,18 @@ def prepare_chat_text_split(ds, tokenizer, args, training_config, model_config, 
     ds = coordinated_map_and_filter(
         ds,
         build_chat_row_processor(
-            tokenizer=tokenizer, max_length=training_config.max_length, eos_token_ids=eos_token_ids, **render_kwargs
+            tokenizer=tokenizer,
+            max_length=training_config.max_length,
+            eos_token_ids=eos_token_ids,
+            batched=True,
+            **render_kwargs,
         ),
         # sorted: this list feeds the coordinated-map cache key, and set order is hash-randomized per process.
         remove_columns=sorted(set(ds["train"].column_names)),
         desc=desc,
         cache_key_extras={**render_kwargs, "add_generation_prompt": False, "eos_token_ids": sorted(eos_token_ids)},
         num_proc=resolve_map_num_proc(training_config.dataset_num_proc),
+        batched=True,
     )
     return ds["train"], ds["test"]
 

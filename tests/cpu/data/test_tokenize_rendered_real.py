@@ -147,3 +147,28 @@ def test_zaya_exact_fit_row_keeps_its_last_token(add_generation_prompt):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+_BATCH_CONVERSATIONS = [
+    MESSAGES,
+    [{"role": "system", "content": "Be brief."}, *MESSAGES],
+    [{"role": "user", "content": "Name a prime."}, {"role": "assistant", "content": "7"}],
+    [{"role": "user", "content": " ".join(["word"] * 300)}, {"role": "assistant", "content": "long"}],
+]
+
+
+@pytest.mark.parametrize("name", [GEMMA3_4B_IT, GEMMA4_31B_QAT, GLM4_FLASH, GPT_OSS_20B_OPENAI, QWEN3_0_6B, ZAYA_8B])
+def test_batched_chat_training_rows_match_per_row(name):
+    """The batched training-row processor (one tokenizer call per batch) gives each row exactly what the per-row one
+    gives: specials, a closed last turn, and the over-length rejection row."""
+    tok = load_cached_tokenizer(name)
+    eos = resolve_eos_token_ids(tok, None, None)
+    kwargs = {"tokenizer": tok, "max_length": 64, "conversation_field": "messages", "eos_token_ids": eos}
+    per_row = build_chat_row_processor(**kwargs)
+    batched = build_chat_row_processor(**kwargs, batched=True)
+    convs = _BATCH_CONVERSATIONS
+    expected = [dict(per_row({"messages": c})) for c in convs]
+    got = batched({"messages": convs})
+    assert set(got) == set(expected[0])
+    for key in got:
+        assert [list(v) for v in got[key]] == [list(row[key]) for row in expected], f"{name}: {key} differs"
