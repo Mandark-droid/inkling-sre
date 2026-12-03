@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 import torch
-from datasets import Dataset, Features
+from datasets import Dataset
 from jinja2 import TemplateError
 from PIL import UnidentifiedImageError
 from PIL.Image import DecompressionBombError
@@ -21,7 +21,7 @@ from halo.data.completion_spans import (
     resolve_span_bounds,
 )
 from halo.data.conversation import TEMPLATE_COLUMN_KNOBS, reject_unsupported_media_parts, resolve_json_value
-from halo.data.pipeline.coordinated_map import coordinated_filter, coordinated_map, resolve_map_num_proc
+from halo.data.pipeline.coordinated_map import coordinated_filter_rejected, coordinated_map, resolve_map_num_proc
 from halo.data.pipeline.rejected_rows import is_valid_example, report_rejected_rows
 from halo.data.pipeline.text_rows import build_chat_row_processor, build_text_row_processor, text_render_kwargs
 from halo.data.pipeline.vlm_rows import build_vlm_history
@@ -114,11 +114,8 @@ def _drop_rejected_rows(
 ) -> Dataset:
     """Refuses a split that lost every row: a config error, and ``cause`` names the ones that apply to ``stage``."""
     original_len = len(tokenized)
-    tokenized = coordinated_filter(
-        tokenized,
-        is_valid_example,
-        desc=f"filtering {split_name}",
-        num_proc=resolve_map_num_proc(config.num_proc),
+    tokenized = coordinated_filter_rejected(
+        tokenized, desc=f"filtering {split_name}", num_proc=resolve_map_num_proc(config.num_proc)
     )
     filtered_len = len(tokenized)
 
@@ -174,45 +171,51 @@ def _row_processor(
     )
 
 
-def _bake_labels(
-    tokenized: Dataset,
+def _with_baked_labels(
+    process_batch: Callable,
     tokenizer: PreTrainedTokenizer,
     config: PreprocessingConfig,
-    split_name: str,
     eos_token_ids: frozenset[int] | None,
-) -> Dataset:
-    """Baked for good (the artifact's collators only pad): completion-only under the span policy of the collator that
-    would have masked them, else none. Stored at ``input_ids``' integer width, which inference would widen."""
+) -> tuple[Callable, dict[str, Any] | None]:
+    """``process_batch`` adding labels baked for good (the artifact's collators only pad): completion-only under the
+    span policy of the collator that would have masked them, computed while the batch's ids are still in memory
+    rather than in a second pass over the split. A rejected row, dropped next, gets all-ignored labels without a span
+    search. Returns the processor and the cache-key extras the labels add; with no completion-only labels, the
+    processor unchanged and ``None``."""
     if not config.train_on_completions_only:
-        return tokenized
+        return process_batch, None
     marker = config.assistant_message_template
     response_token_ids = tokenize_response_template(marker, tokenizer)
     span_bounds = resolve_span_bounds(tokenizer, marker, eos_token_ids)
     span_policy = PACKED_SPAN_POLICY if config.pack_sequences else PADDED_SPAN_POLICY
-    return coordinated_map(
-        tokenized,
-        lambda x: {
-            "labels": _completion_only_labels(
-                x["input_ids"],
-                tokenizer,
-                marker,
-                response_token_ids,
-                eos_token_ids=eos_token_ids,
-                span_bounds=span_bounds,
-                span_policy=span_policy,
-            )
-        },
-        desc=f"masking completions in {split_name}",
-        num_proc=resolve_map_num_proc(config.num_proc),
-        features=Features({**tokenized.features, "labels": tokenized.features["input_ids"]}),
-        # Two artifacts of one corpus can differ by the span policy alone.
-        cache_key_extras={
-            "completion_only": True,
-            "assistant_template": marker,
-            "eos_token_ids": sorted(eos_token_ids),
-            "span_policy": span_policy,
-        },
-    )
+
+    def label(ids: list[int], mask: list[int] | None) -> list[int]:
+        if not is_valid_example({"input_ids": ids, "attention_mask": mask}):
+            return [LABEL_IGNORE_INDEX] * len(ids)
+        return _completion_only_labels(
+            ids,
+            tokenizer,
+            marker,
+            response_token_ids,
+            eos_token_ids=eos_token_ids,
+            span_bounds=span_bounds,
+            span_policy=span_policy,
+        )
+
+    def process_with_labels(batch: dict[str, list[Any]]) -> dict[str, list[Any]]:
+        out = process_batch(batch)
+        masks = out.get("attention_mask") or [None] * len(out["input_ids"])
+        out["labels"] = [label(ids, mask) for ids, mask in zip(out["input_ids"], masks, strict=True)]
+        return out
+
+    # Two artifacts of one corpus can differ by the span policy alone.
+    extras = {
+        "completion_only": True,
+        "assistant_template": marker,
+        "eos_token_ids": sorted(eos_token_ids),
+        "span_policy": span_policy,
+    }
+    return process_with_labels, extras
 
 
 def tokenize_dataset(
@@ -232,15 +235,19 @@ def tokenize_dataset(
         eos_token_ids = resolve_label_eos_token_ids(config, tokenizer)
 
     logger.info(f"Tokenizing {split_name} split ({len(dataset)} examples)...")
+    process_batch, label_extras = _with_baked_labels(
+        _row_processor(config, tokenizer, eos_token_ids), tokenizer, config, eos_token_ids
+    )
     tokenized = coordinated_map(
         dataset,
-        _row_processor(config, tokenizer, eos_token_ids),
+        process_batch,
         desc=f"tokenizing {split_name}",
         num_proc=resolve_map_num_proc(config.num_proc),
         # Both processors tokenize a whole batch per tokenizer call.
         batched=True,
         # Every source column goes, as at runtime: a source `labels` column would otherwise be baked as targets.
         remove_columns=list(dataset.column_names),
+        cache_key_extras=label_extras,
     )
     tokenized = _drop_rejected_rows(
         tokenized,
@@ -253,7 +260,6 @@ def tokenize_dataset(
         ),
         context=f"tokenization of '{split_name}' (rows over max_length={config.max_length})",
     )
-    tokenized = _bake_labels(tokenized, tokenizer, config, split_name, eos_token_ids)
     _reject_fully_masked_labels(tokenized, split_name)
     return tokenized
 

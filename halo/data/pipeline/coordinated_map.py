@@ -13,6 +13,7 @@ from collections.abc import Callable
 from typing import Any
 
 import datasets
+import multiprocess
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -22,12 +23,19 @@ from multiprocess.reduction import ForkingPickler
 from trl.data_utils import _pack_bfd, _pack_wrapped
 
 from halo.data.pipeline.map_cache_key import (
+    CACHE_KEY_ATTR,
     map_cache_file_name,
     packed_cache_file_name,
     stamp_cache_key,
     transform_cache_name,
 )
-from halo.data.pipeline.rejected_rows import dataset_total_size, is_valid_example, report_rejected_rows
+from halo.data.pipeline.rejected_rows import (
+    dataset_total_size,
+    has_integer_list_columns,
+    is_valid_example,
+    report_rejected_rows,
+    valid_example_mask,
+)
 from halo.data.sources.dataset_cache import publish_cached_download
 from halo.env import env_int
 from halo.hardware import available_cpu_count
@@ -136,20 +144,54 @@ def _load_map_callable(payload: bytes, cache_key: str) -> Callable:
     return ForkingPickler.loads(payload)
 
 
+# Callables of the multi-worker maps in flight, by cache name: a worker the pool forks inherits them.
+_fork_shared_callables: dict[str, Callable] = {}
+
+
+def _forked_map_callable(cache_key: str) -> Callable:
+    """The callable a forked worker inherited from the process that started the map."""
+    try:
+        return _fork_shared_callables[cache_key]
+    except KeyError:
+        raise RuntimeError(
+            f"Map worker {os.getpid()} holds no callable for {cache_key}: it was not forked from the process that "
+            "started the map after the map registered it."
+        ) from None
+
+
+def _pool_forks_workers() -> bool:
+    """Whether the ``multiprocess`` pool ``datasets`` maps with starts its workers by fork."""
+    method = multiprocess.get_start_method(allow_none=True) or multiprocess.get_all_start_methods()[0]
+    return method == "fork"
+
+
 class _PickledOnceCallable:
     """A multi-worker map callable that pickles itself once: ``datasets`` pickles the callable into each task serially,
     about a second each for a captured tokenizer. ``cache_key`` rides along so the fingerprint ``datasets`` takes of
-    the bytes, which hold no helper's source, changes with the cache name."""
+    the bytes, which hold no helper's source, changes with the cache name.
+
+    Where the pool forks its workers, after this registers the callable, a task carries the cache name alone and the
+    worker takes the callable it inherited: rebuilding a captured tokenizer from its pickle costs each worker seconds
+    before its first row. :meth:`release` drops the registration once the operation is done."""
 
     def __init__(self, fn: Callable, fn_kwargs: dict | None, cache_key: str):
         self._fn = functools.partial(fn, **fn_kwargs) if fn_kwargs else fn
         self._cache_key = cache_key
         self._payload: bytes | None = None
+        self._shared = _pool_forks_workers()
+        if self._shared:
+            _fork_shared_callables[cache_key] = self._fn
+
+    def release(self) -> None:
+        if self._shared:
+            _fork_shared_callables.pop(self._cache_key, None)
 
     def __call__(self, *args, **kwargs):
         return self._fn(*args, **kwargs)
 
     def __reduce__(self):
+        if self._shared:
+            return _forked_map_callable, (self._cache_key,)
         if self._payload is None:
             # The pickler the pool's task queue uses, so a worker rebuilds what a per-task pickle would carry.
             self._payload = bytes(ForkingPickler.dumps(self._fn))
@@ -226,13 +268,17 @@ def _cached_map_or_filter(
             run_operation = functools.partial(_map_with_columns_by_split, dataset)
             op_kwargs = {**op_kwargs, "remove_columns": by_split}
 
-    return coordinated_dataset_operation(
-        lambda **kwargs: run_operation(fn, desc=desc, **op_kwargs, **kwargs),
-        dataset=dataset,
-        operation_name=operation_name,
-        num_proc=num_proc,
-        cache_file_name=cache_file_name,
-    )
+    try:
+        return coordinated_dataset_operation(
+            lambda **kwargs: run_operation(fn, desc=desc, **op_kwargs, **kwargs),
+            dataset=dataset,
+            operation_name=operation_name,
+            num_proc=num_proc,
+            cache_file_name=cache_file_name,
+        )
+    finally:
+        if isinstance(fn, _PickledOnceCallable):
+            fn.release()
 
 
 def coordinated_map(
@@ -257,6 +303,40 @@ def coordinated_filter(
 ) -> Dataset | DatasetDict:
     """COLLECTIVE: a deterministically-cached ``dataset.filter``."""
     return _cached_map_or_filter("filter", dataset, filter_fn, desc, num_proc, filter_kwargs)
+
+
+def coordinated_filter_rejected(
+    dataset: Dataset | DatasetDict,
+    filter_field: str = "input_ids",
+    desc: str | None = None,
+    num_proc: int = DATASET_NUM_PROC,
+) -> Dataset | DatasetDict:
+    """COLLECTIVE: drop the rejection rows (:func:`is_valid_example`). Over integer-list columns (tokenized rows) the
+    filter reads Arrow batches (:func:`valid_example_mask`), so no row's ids are turned into Python lists; other
+    columns take the row filter."""
+    splits = list(dataset.values()) if isinstance(dataset, DatasetDict) else [dataset]
+    if not splits or not all(has_integer_list_columns(split.data.schema, filter_field) for split in splits):
+        return coordinated_filter(
+            dataset, functools.partial(is_valid_example, filter_field=filter_field), desc=desc, num_proc=num_proc
+        )
+    formats = [split.format for split in splits]
+    arrow_view = dataset.with_format("arrow")
+    for view, split in zip(arrow_view.values() if isinstance(arrow_view, DatasetDict) else [arrow_view], splits):
+        if (stamp := getattr(split, CACHE_KEY_ATTR, None)) is not None:
+            stamp_cache_key(view, stamp)  # the stamp keys the cache name; with_format returns a new object
+    filtered = coordinated_filter(
+        arrow_view,
+        functools.partial(valid_example_mask, filter_field=filter_field),
+        desc=desc,
+        num_proc=num_proc,
+        batched=True,
+    )
+    for split, fmt in zip(filtered.values() if isinstance(filtered, DatasetDict) else [filtered], formats):
+        # in place, keeping the result's stamp
+        split.set_format(
+            fmt["type"], columns=fmt["columns"], output_all_columns=fmt["output_all_columns"], **fmt["format_kwargs"]
+        )
+    return filtered
 
 
 def _run_or_record(work: Callable[[], Any], label: str) -> tuple[Any, BaseException | None]:
@@ -415,11 +495,8 @@ def coordinated_map_and_filter(
         batched=batched,
     )
 
-    filtered = coordinated_filter(
-        processed,
-        functools.partial(is_valid_example, filter_field=filter_field),
-        desc=f"filtering rejected {filter_field}",
-        num_proc=num_proc,
+    filtered = coordinated_filter_rejected(
+        processed, filter_field, desc=f"filtering rejected {filter_field}", num_proc=num_proc
     )
 
     report_rejected_rows(original_size, dataset_total_size(filtered), f"processing (checked via {filter_field})")

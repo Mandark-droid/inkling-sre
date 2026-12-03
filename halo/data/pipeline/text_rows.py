@@ -4,7 +4,7 @@ import functools
 from collections.abc import Callable
 from typing import Any
 
-from transformers import PreTrainedTokenizer
+from transformers import PreTrainedTokenizer, PreTrainedTokenizerBase
 
 from halo.data.chat_render import (
     render_chat_template,
@@ -20,6 +20,7 @@ from halo.data.conversation import (
     resolve_json_value,
 )
 from halo.data.pipeline.rejected_rows import build_rejection_row
+from halo.data.split_encode import encode_texts
 from halo.models.introspection.context_window import is_bounded_length
 
 _TEXT_RENDER_KNOBS = (
@@ -198,7 +199,13 @@ def build_text_row_processor(
         texts = batch[text_field]
         valid = [isinstance(text, str) and bool(text) for text in texts]
         documents = [text for text, ok in zip(texts, valid) if ok]
-        encoded = iter(tokenizer(documents, add_special_tokens=False, truncation=False)["input_ids"] if documents else [])
+        if not documents:
+            ids = []
+        elif isinstance(tokenizer, PreTrainedTokenizerBase):
+            ids = encode_texts(tokenizer, documents, add_special_tokens=False, truncation=False)["input_ids"]
+        else:  # a tokenizer that may not take a list: one call per document
+            ids = [tokenizer(text, add_special_tokens=False, truncation=False)["input_ids"] for text in documents]
+        encoded = iter(ids)
         input_ids, attention_mask = [], []
         for ok in valid:
             row = {"input_ids": finish(next(encoded))} if ok else build_rejection_row()
