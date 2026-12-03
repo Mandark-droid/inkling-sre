@@ -46,3 +46,15 @@ def test_dropout_is_fixed_per_group_and_keeps_at_least_one():
 def test_group_rewards_share_one_draw():
     rows = g.group_rewards(ITEM, [RIGHT, WRONG], [100, 100], 0.5, [FLAGS, FLAGS], policies=list(FLAGS))
     assert rows[1]["reward"] == 0.0 and rows[0]["process"] is not None
+
+
+def test_grounding_penalty_and_no_process_credit_for_invented_evidence():
+    item = {**ITEM, "prompt": "- cart_cpu: 12.34 -> 98.76 (z 41.2)", "candidates": ["cart", "front"]}
+    clean = "cart CPU 12.34 -> 98.76.\nROOT_CAUSE_COMPONENT: cart\nFAULT_TYPE: cpu"
+    invented = "cart CPU 1234.5, 6789.1 and 2468.3 req/s.\nROOT_CAUSE_COMPONENT: cart\nFAULT_TYPE: cpu"
+    ok = g.completion_reward(item, clean, 100, wc_flags=FLAGS)
+    assert ok["grounding"] == [] and ok["process"] is not None
+    bad = g.completion_reward(item, invented, 100, wc_flags=FLAGS)
+    assert bad["grounding"] == ["unsupported_number"] and bad["process"] is None
+    assert abs(bad["reward"] - 0.9) < 1e-9
+    # invented evidence only in the thinking is not checked (the completion here is the visible answer)
