@@ -28,7 +28,26 @@ from inkling_sre.build_training import label_key
 from inkling_sre.gen_teacher import make_client
 
 RUBRICS = {
-    "itbench": """You are checking one training example for an SRE assistant. The QUESTION was paraphrased by a small
+    "match": """You are grading an SRE assistant's answer to one incident question against the REFERENCE answer.
+The assistant did not see the reference.
+
+Mark ok=true if the ANSWER reaches the same conclusion as the REFERENCE: the same root-cause entity (or the same
+alerts, symptoms, remediation steps or impacted entities, whatever the question asks for) and the same nature of
+fault. Different wording or a different name for the same fault category is fine; extra correct detail is fine.
+Mark ok=false if it names a different root cause or entity, misses a main element the REFERENCE has, hedges between
+several answers, or adds a claim that contradicts the REFERENCE.
+
+QUESTION:
+{question}
+
+REFERENCE:
+{reference}
+
+ANSWER:
+{answer}
+
+Reply with JSON only, on one line: {{"ok": true or false, "reason": "<one short sentence>"}}""",
+    "itbench":"""You are checking one training example for an SRE assistant. The QUESTION was paraphrased by a small
 model from an original question; the ANSWER is the original reference answer.
 
 Mark ok=false only if the QUESTION is incoherent, asks about a different fault, component or task than the ANSWER
@@ -68,7 +87,8 @@ def fill(kind: str, r: dict) -> str:
     msgs = r["messages"]
     user = next(m["content"] for m in msgs if m["role"] == "user")
     asst = next(m for m in msgs if m["role"] == "assistant")
-    return RUBRICS[kind].format(question=user, answer=asst["content"], thinking=asst.get("reasoning_content", ""))
+    return RUBRICS[kind].format(question=user, answer=asst["content"], thinking=asst.get("reasoning_content", ""),
+                                reference=r.get("reference", ""))
 
 
 def parse(text: str) -> tuple[bool | None, str]:
@@ -127,7 +147,8 @@ def main(argv: list[str] | None = None) -> None:
     with open(args.rows, encoding="utf-8") as f:
         rows = [json.loads(l) for l in f if l.strip()]
     if args.kind == "teacher":
-        rows = [r for r in rows if not str(r["item_id"]).startswith("itbench")]
+        # only rows with thinking to judge (original ITBench rows carry none)
+        rows = [r for r in rows if any(m.get("reasoning_content") for m in r["messages"] if m["role"] == "assistant")]
     else:
         rows = [{**r, "item_id": r.get("item_id") or r["id"]} for r in rows]
     call = make_client(args.base_url, key, args.model, 0.0, args.max_tokens, system=False)
