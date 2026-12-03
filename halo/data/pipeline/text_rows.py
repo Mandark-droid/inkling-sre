@@ -163,20 +163,28 @@ def build_text_row_processor(
     rejection row for empty text. ``truncate=False`` when packing leaves the overflow to the strategy (``bfd_split``
     keeps it, ``bfd`` drops it)."""
     eos_id = tokenizer.eos_token_id
+    add_eos = append_eos and eos_id is not None
+    # Reserve the last slot for EOS before appending, so an at/over-max_length doc keeps its EOS.
+    cap = (max_length - 1 if add_eos else max_length) if truncate else None
 
-    def process_row(row: dict[str, Any]) -> dict[str, Any]:
-        text = row.get(text_field)
-        if not isinstance(text, str) or not text:
-            return build_rejection_row()
-        ids = tokenizer(text, add_special_tokens=False, truncation=False)["input_ids"]
-        add_eos = append_eos and eos_id is not None
-        # Reserve the last slot for EOS before appending, so an at/over-max_length doc keeps its EOS.
-        if truncate:
-            cap = max_length - 1 if add_eos else max_length
-            if len(ids) > cap:
-                ids = ids[:cap]
-        if add_eos:
-            ids = ids + [eos_id]
-        return {"input_ids": ids, "attention_mask": [1] * len(ids)}
+    def finish(ids: list[int]) -> list[int]:
+        if cap is not None and len(ids) > cap:
+            ids = ids[:cap]
+        return ids + [eos_id] if add_eos else ids
 
-    return process_row
+    def process_batch(batch: dict[str, list[Any]]) -> dict[str, list[list[int]]]:
+        """One tokenizer call per batch: a fast tokenizer encodes the batch's documents in parallel in Rust, with the
+        same ids as one call per document. An empty or non-text document gets the rejection row, in place."""
+        texts = batch[text_field]
+        valid = [isinstance(text, str) and bool(text) for text in texts]
+        documents = [text for text, ok in zip(texts, valid) if ok]
+        encoded = iter(tokenizer(documents, add_special_tokens=False, truncation=False)["input_ids"] if documents else [])
+        input_ids, attention_mask = [], []
+        for ok in valid:
+            row = {"input_ids": finish(next(encoded))} if ok else build_rejection_row()
+            row.setdefault("attention_mask", [1] * len(row["input_ids"]))
+            input_ids.append(row["input_ids"])
+            attention_mask.append(row["attention_mask"])
+        return {"input_ids": input_ids, "attention_mask": attention_mask}
+
+    return process_batch
