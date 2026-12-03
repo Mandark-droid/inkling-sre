@@ -11,6 +11,8 @@ gold entries carry only the fields the task asks for.
 - ORCA-bench (training only): as RCAEval; gold "component" may be a list (any one counts), fault = feature flag.
 - Cloud-OpsBench (training only): as RCAEval; component = fault object (`app/<service>`, `namespace/<ns>`,
   `node/<name>`), fault = the benchmark's root-cause label.
+- GenAI-ops (synthetic, `inkling_sre/genaiops`): as RCAEval; component = `<kind>/<name>` or `none`, fault = one
+  of the generator's labels or `none`.
 - OpenRCA: the fraction of scoring points met, as microsoft/OpenRCA main/evaluate.py computes it: best permutation
   of predicted entries, zero when their number differs from the gold count, time within 60 s. MALFORMED only when no
   answer line is found; a block missing a field just earns no point for it (as in evaluate.py). Deliberate,
@@ -90,7 +92,7 @@ def _score_openrca(gold: list[dict], entries: list[dict]) -> dict:
 
 
 SCORERS = {"rcaeval": _score_rcaeval, "orcabench": _score_rcaeval, "cloudopsbench": _score_rcaeval,
-           "openrca": _score_openrca}
+           "genaiops": _score_rcaeval, "openrca": _score_openrca}
 
 
 def score(item: dict, completion: str) -> dict:

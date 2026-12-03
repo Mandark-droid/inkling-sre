@@ -25,10 +25,23 @@ Only the final answer text is scored; Inkling's thinking segment never counts (`
 | [ORCA-bench](https://github.com/ORCA-bench/ORCA-bench) | train only | 168 items from 42 incident files |
 | ITBench-derived SFT rows | SFT only | per-row `apache-2.0`, SRE tasks only (`build_itbench.py`) |
 | Teacher trajectories | SFT | open-weight teachers, kept only when they score strict |
+| GenAI-ops (synthetic, `genaiops/`) | train + eval | generated; two application families held out entirely |
 
 Splits are frozen in `data/splits/` before any generation or training. RCAEval splits by (system, service, fault)
 group, so repetitions of one fault never straddle train and eval. `dedupe.py` checks every training file against
 the eval items (ids and word 8-gram Jaccard) before upload.
+
+### GenAI-ops: synthetic incidents in GenAI applications
+
+`python -m inkling_sre.genaiops.build --out <dir> --seed <seed>` generates root-cause tasks for GenAI applications
+(RAG assistant, tool agent, multi-agent, self-hosted serving, document pipeline, small-to-large cascade). Each task
+simulates a baseline and an incident window request by request and shows the telemetry the
+[`genai-otel-instrument`](https://pypi.org/project/genai-otel-instrument/) package records: its span names, attribute
+keys, metric names, units and dimensions (metrics it declares but never emits are not used). One of 18 faults is
+injected (or none, ~12% of items) with up to three unrelated look-alike changes beside it, at four difficulty levels.
+Every item passes two checks: the injected fault is visible in the digest, and a fixed rule set reading only the
+digest names the right answer. Labels are exact by construction; the scorer is the RCAEval one (component + fault).
+Same seed, same bytes (`manifest.json`). Standard library only.
 
 ## Reward and eval (one scorer, `reward.py`)
 
