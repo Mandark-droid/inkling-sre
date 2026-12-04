@@ -178,7 +178,8 @@ class Window:
                  "db.vector.top_k": v["top_k"], "rag.search.score_floor": v["floor"],
                  "rag.embedding.model": qmodel, "rag.embedding.index_model": v["index_model"],
                  "rag.embedding.model_match": qmodel == v["index_model"], "rag.embedding.dim": qdim}
-        dur = lognormal(rng, v["lat"], 0.35) * v["lat_mult"] * (rng.uniform(5, 15) if rng.random() < v["slow_p"] else 1)
+        # a stalled query (compaction, a cold shard) waits seconds, enough to show end to end
+        dur = lognormal(rng, v["lat"], 0.35) * v["lat_mult"] + (rng.uniform(1.5, 6.0) if rng.random() < v["slow_p"] else 0.0)
         if rng.random() < v["err"]:
             self._span(tr, parent, v["span"], vdb, t, dur, "ResponseHandlingException", attrs)
             return "error", 0, t + dur
