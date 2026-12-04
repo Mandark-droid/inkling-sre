@@ -129,7 +129,7 @@ class Budget:
 
 
 def run(items: list[dict], out: Path, call, samples: int, workers: int, meta: dict,
-        budget: Budget | None = None) -> dict:
+        budget: Budget | None = None, seed_offset: int = 0) -> dict:
     done = done_keys(out)
     jobs = [(it, s) for it in items for s in range(samples) if (it["id"], s) not in done]
     lock = threading.Lock()
@@ -140,7 +140,7 @@ def run(items: list[dict], out: Path, call, samples: int, workers: int, meta: di
         w = budget.reserve(it["prompt"]) if budget else None
         if budget and w is None:
             return
-        r = call(it["prompt"], s)
+        r = call(it["prompt"], s + seed_offset)  # a later round over the same items needs new seeds
         cost = budget.book(w, r.get("usage", {})) if budget else None
         with lock:
             if "error" in r:
@@ -187,6 +187,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--reasoning_effort", help="pass as chat_template_kwargs (local vLLM/llama.cpp only)")
     ap.add_argument("--api_reasoning_effort", help="send as the request's reasoning_effort field (Mistral: high)")
     ap.add_argument("--seed_field", default="seed", help="request field for the seed (Mistral: random_seed)")
+    ap.add_argument("--seed_offset", type=int, default=0,
+                    help="added to the sample index to form the seed; give a later round over the same items its own "
+                         "range, or seeded providers repeat earlier answers word for word")
     ap.add_argument("--no_system", action="store_true",
                     help="send the user turn alone, as the eval and the GRPO rows do (policy sampling)")
     ap.add_argument("--raw", action="store_true",
@@ -215,7 +218,7 @@ def main(argv: list[str] | None = None) -> None:
                        system=not args.no_system, raw=args.raw, api_reasoning_effort=args.api_reasoning_effort,
                        seed_field=args.seed_field)
     meta = {"provider": args.provider, "model": args.model, "temperature": args.temperature}
-    stats = run(items, Path(args.out), call, args.samples, args.workers, meta, budget)
+    stats = run(items, Path(args.out), call, args.samples, args.workers, meta, budget, args.seed_offset)
     print(json.dumps(stats))
 
 
