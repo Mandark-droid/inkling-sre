@@ -43,7 +43,7 @@ def step_command(args: argparse.Namespace) -> str:
     elif args.step == "evaluate":
         adapter = f" {shlex.quote(args.adapter)}" if args.adapter else ""
         run = (f"bash inkling_sre/eval/run_eval.sh {shlex.quote(args.model)} {args.seed}{adapter} "
-               f"--out {OUT}/results/eval_{args.tag}_seed{args.seed}.json")
+               f"--out {OUT}/results/eval_{args.tag}_seed{args.seed}.json --batch_size {args.batch_size}")
     elif args.step == "sft":
         run = (f"python scripts/training/sft.py inkling_sre/configs/sft-mini-lora.yaml "
                f"--output_dir={OUT}/checkpoints/inkling-sre-sft --report_to=none")
@@ -71,6 +71,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--tag", default="base")
     ap.add_argument("--limit", type=int, default=10)
+    ap.add_argument("--batch_size", type=int, default=8,
+                    help="evaluate: generation batch; time per batch is set by its longest answer, so larger batches "
+                         "add little time. Use the same value for base and ours")
     ap.add_argument("--timeout", default="4h")
     ap.add_argument("--submit", action="store_true", help="actually submit")
     args = ap.parse_args(argv)
