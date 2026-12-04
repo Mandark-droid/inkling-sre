@@ -134,8 +134,9 @@ def length_batches(lengths: list[int], batch_size: int, max_prefill: float) -> l
 
 
 def transformers_generator(model_id: str, adapter: str | None, seed: int, params: dict, batch_size: int = 8,
-                           max_prefill: float = 2e8):
-    """Left-padded batches. Whether Inkling's looped architecture gives the same greedy output batched as alone is
+                           max_prefill: float = 2e8, partial: str | None = None):
+    """Left-padded batches. With `partial`, every finished batch is written there at once (index -> result), so a job
+    stopped by its timeout keeps what it generated. Whether Inkling's looped architecture gives the same greedy output batched as alone is
     checked on the GPU by the smoke step (--batch_size 1 vs 8 at --temperature 0), not assumed."""
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -179,12 +180,15 @@ def transformers_generator(model_id: str, adapter: str | None, seed: int, params
                                      top_p=params["top_p"] if sample else None,
                                      max_new_tokens=params["max_new_tokens"], pad_token_id=tok.pad_token_id)
             new = gen[:, enc["input_ids"].shape[1]:]
-            # Keep special tokens: the scorer splits Inkling's thinking from its final text on them.
-            texts = tok.batch_decode(new, skip_special_tokens=False)
-            for i, row, text in zip(idx, new.tolist(), texts):
+            for i, row in zip(idx, new.tolist()):
                 ended = eos in row
-                results[i] = {"completion": text, "truncated": not ended,
-                              "completion_tokens": row.index(eos) + 1 if ended else len(row)}
+                n = row.index(eos) + 1 if ended else len(row)
+                # Keep special tokens (the scorer splits Inkling's thinking from its final text on them), but not the
+                # batch padding after the end of sampling
+                results[i] = {"completion": tok.decode(row[:n], skip_special_tokens=False), "truncated": not ended,
+                              "completion_tokens": n}
+            if partial:
+                Path(partial).write_text(json.dumps({str(k): v for k, v in results.items()}), encoding="utf-8")
             print(f"generated {len(results)}/{len(prompts)} (batch {len(idx)}, prompt <= {lengths[idx[0]]} tokens)",
                   file=sys.stderr, flush=True)
         return [results[i] for i in range(len(prompts))]
@@ -229,7 +233,8 @@ def main(argv: list[str] | None = None) -> dict:
         if args.backend == "openai":
             gen = openai_generator(args.base_url, args.model, args.seed, params, args.workers)
         else:
-            gen = transformers_generator(args.model, args.adapter, args.seed, params, args.batch_size, args.max_prefill)
+            gen = transformers_generator(args.model, args.adapter, args.seed, params, args.batch_size, args.max_prefill,
+                                         partial=args.out + ".partial.json")
         t = time.time()
         report, rows = evaluate(items, gen)
         report.update({"model": args.model, "adapter": args.adapter, "seed": args.seed, "backend": args.backend,
