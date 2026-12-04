@@ -125,7 +125,9 @@ def step_command(args: argparse.Namespace) -> str:
         # the config reads data/inkling-sre/grpo.jsonl (Halo takes no --dataset override): the bucket's data/grpo.jsonl
         # holds the smoke rows for the smoke run and the scored groups for the real one
         steps = f" --max_steps={args.max_steps} --save_steps={args.max_steps}" if args.max_steps else ""
-        run = (f"python scripts/training/grpo/offline.py inkling_sre/configs/offline-grpo-mini-lora.yaml "
+        # tokenize in process: the default forks up to 64 workers from a process that already holds the model, and a
+        # worker died during the second tokenizing pass (the eval placeholder, a copy of the train rows)
+        run = (f"HALO_DATASET_NUM_PROC=1 python scripts/training/grpo/offline.py inkling_sre/configs/offline-grpo-mini-lora.yaml "
                f"--model_name_or_path={shlex.quote(args.model)} --output_dir={OUT}/checkpoints/{args.tag} "
                f"--report_to=none{steps}")
     else:
