@@ -119,6 +119,10 @@ def test_sft_shortest_keeps_the_shortest_and_a_second_only_on_hard_items_within_
     far = hard[:1] + [s("b", 1, 1.0, words(40))] + hard[2:]                           # 40 > 1.3 x 20: dropped
     rows = build_sft(ITEMS, far, [], per_item=2, thinking=False, select="shortest", count_tokens=count)
     assert [count(r["messages"][1]["content"]) for r in rows] == [20]
+    rows = build_sft(ITEMS, easy + far, [], per_item=2, thinking=False, select="shortest", count_tokens=count,
+                     second_below=1.01, second_ratio=2.0)                              # every item, up to 2x
+    assert [(r["item_id"], count(r["messages"][1]["content"])) for r in rows] == [("a", 10), ("a", 12), ("b", 20),
+                                                                                  ("b", 40)]
 
 
 def test_sft_quality_drops_answers_failing_the_rules_and_counts_why():

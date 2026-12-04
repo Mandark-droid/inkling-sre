@@ -232,6 +232,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--select", choices=("first", "shortest"), default="first",
                     help="per item: first strict answers, or the shortest (D8, needs --max_completion_tokens)")
     ap.add_argument("--quality", action="store_true", help="drop answers failing the D3/D4 checks (quality.py)")
+    ap.add_argument("--second_below", type=float, default=0.5,
+                    help="--select shortest keeps a second answer on items the teachers solve less often than this")
+    ap.add_argument("--second_ratio", type=float, default=1.3,
+                    help="--select shortest keeps a second answer only if at most this many times the first's length")
     ap.add_argument("--drops_out", help="write the drop reasons (counts) as JSON here")
     args = ap.parse_args(argv)
     items, samples = read_jsonl(args.items), read_jsonl(args.samples)
@@ -251,7 +255,8 @@ def main(argv: list[str] | None = None) -> None:
                          max_total_tokens=args.max_total_tokens, flagged=flagged,
                          max_completion_tokens=args.max_completion_tokens, count_tokens=count,
                          labeled={l["id"] for l in labels if l.get("ok") is not None} if args.labeled_only else None,
-                         select=args.select, drops=drops,
+                         select=args.select, drops=drops, second_below=args.second_below,
+                         second_ratio=args.second_ratio,
                          quality_vocab=quality.component_vocabulary(items) if args.quality else None)
         print("drops:", dict(drops))
         if args.drops_out:
