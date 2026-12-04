@@ -156,6 +156,11 @@ def transformers_generator(model_id: str, adapter: str | None, seed: int, params
         from peft import PeftModel
 
         model = PeftModel.from_pretrained(model, adapter)
+        # lora_B starts at zero, so an adapter whose weights did not load leaves the base model unchanged: refuse
+        b = [p for n, p in model.named_parameters() if "lora_B" in n]
+        if not b or any(float(p.detach().abs().max()) == 0 for p in b):
+            raise SystemExit(f"adapter {adapter}: {len(b)} lora_B tensors, some all zero (weights not loaded)")
+        print(f"adapter loaded: {len(b)} lora_B tensors, all non-zero", file=sys.stderr, flush=True)
     model.eval()
 
     eos = tok.convert_tokens_to_ids(tok.eos_token)
@@ -196,6 +201,7 @@ def main(argv: list[str] | None = None) -> dict:
     ap.add_argument("--base_url", default="http://localhost:8080/v1")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--limit", type=int, help="score only the first N items (smoke tests)")
+    ap.add_argument("--ids", help="file with one item id per line: score only those items (a fixed subset)")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out", default="eval_results.json")
     ap.add_argument("--batch_size", type=int, default=8, help="transformers backend: most prompts per batch")
@@ -206,7 +212,13 @@ def main(argv: list[str] | None = None) -> dict:
         ap.add_argument(f"--{k}", type=type(v), default=v)
     args = ap.parse_args(argv)
 
-    items = load_items(args.data)[: args.limit]
+    items = load_items(args.data)
+    if args.ids:
+        keep = set(Path(args.ids).read_text(encoding="utf-8").split())
+        items = [it for it in items if it["id"] in keep]
+        if len(items) != len(keep):
+            raise SystemExit(f"{len(keep) - len(items)} ids in {args.ids} are not in the eval data")
+    items = items[: args.limit]
     params = {k: getattr(args, k) for k in DEFAULTS}
     if args.rescore:
         saved = json.loads(Path(args.rescore).read_text(encoding="utf-8"))
