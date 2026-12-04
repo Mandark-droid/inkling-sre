@@ -62,3 +62,16 @@ def test_length_batches_cover_every_prompt_once_and_keep_long_prompts_small():
                for b in batches)
     assert [lengths[b[0]] for b in batches] == sorted((lengths[b[0]] for b in batches), reverse=True)
     assert [len(b) for b in batches] == [1, 2, 3, 1]
+
+
+def test_ids_selects_a_fixed_subset(tmp_path):
+    from pathlib import Path
+    from inkling_sre.eval import run_eval as re_
+    ids = Path("inkling_sre/data/eval_subsets/stratified100.txt").read_text(encoding="utf-8").split()
+    items = re_.load_items(["inkling_sre/data/eval"])
+    assert len(ids) == len(set(ids)) == 100 and set(ids) <= {it["id"] for it in items}
+    bad = tmp_path / "bad.txt"
+    bad.write_text("no-such-item\n", encoding="utf-8")
+    import pytest as _pytest
+    with _pytest.raises(SystemExit):
+        re_.main(["--data", "inkling_sre/data/eval", "--model", "x", "--ids", str(bad), "--rescore", "unused.json"])

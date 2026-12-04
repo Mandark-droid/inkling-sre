@@ -58,7 +58,8 @@ def step_command(args: argparse.Namespace) -> str:
     elif args.step == "evaluate":
         adapter = f" {shlex.quote(args.adapter)}" if args.adapter else ""
         run = (f"bash inkling_sre/eval/run_eval.sh {shlex.quote(args.model)} {args.seed}{adapter} "
-               f"--out {OUT}/results/eval_{args.tag}_seed{args.seed}.json --batch_size {args.batch_size}")
+               f"--out {OUT}/results/eval_{args.tag}_seed{args.seed}.json --batch_size {args.batch_size}"
+               + (f" --ids {shlex.quote(args.ids)}" if args.ids else ""))
     elif args.step == "evaluate_sglang":
         # SGLang's Inkling-2-Mini image (registers the looped architecture), the server inside the job; the eval's
         # OpenAI backend sends the same prompts, sampling and reasoning effort as the transformers backend
@@ -117,6 +118,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seeds", default="", help="evaluate_sglang: comma-separated seeds served by one boot, e.g. 0,1,2")
     ap.add_argument("--tag", default="base")
+    ap.add_argument("--ids", default="", help="evaluate: item-id file in the repo, to score a fixed subset")
     ap.add_argument("--limit", type=int, default=10, help="smoke: items; evaluate_sglang: 0 = all")
     ap.add_argument("--concurrency", type=int, default=64, help="evaluate_sglang: requests in flight")
     ap.add_argument("--batch_size", type=int, default=8,
