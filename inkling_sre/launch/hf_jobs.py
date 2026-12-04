@@ -62,19 +62,24 @@ def step_command(args: argparse.Namespace) -> str:
     elif args.step == "evaluate_sglang":
         # SGLang's Inkling-2-Mini image (registers the looped architecture), the server inside the job; the eval's
         # OpenAI backend sends the same prompts, sampling and reasoning effort as the transformers backend
+        # one server boot (weights, CUDA graphs: ~10 min) serves every seed; the weights go to the job's local disk,
+        # since a 19 GB download through the bucket mount took 13 min
         name = args.adapter or args.model
-        serve = (f"python3 -m sglang.launch_server --model-path {shlex.quote(name)} --served-model-name policy "
-                 f"--host 127.0.0.1 --port 8000 --context-length 16384 --tp-size 1 --mem-fraction-static 0.85 "
-                 f"--max-running-requests {args.concurrency} --reasoning-parser inkling --random-seed {args.seed} "
-                 f"> {OUT}/results/sglang_{args.tag}_seed{args.seed}.log 2>&1 &")
+        seeds = [int(s) for s in str(args.seeds or args.seed).split(",")]
+        serve = (f"HF_HOME=/tmp/hf python3 -m sglang.launch_server --model-path {shlex.quote(name)} "
+                 f"--served-model-name policy --host 127.0.0.1 --port 8000 --context-length 16384 --tp-size 1 "
+                 f"--mem-fraction-static 0.85 --max-running-requests {args.concurrency} --reasoning-parser inkling "
+                 f"--random-seed {seeds[0]} > {OUT}/results/sglang_{args.tag}.log 2>&1 &")
         # poll until the server answers; stop if it died (its log is in the bucket)
         wait = ("SRV=$!; until python3 -c \"import urllib.request as u; "
                 "u.urlopen('http://127.0.0.1:8000/v1/models', timeout=3)\" 2>/dev/null; "
                 "do kill -0 $SRV || exit 1; sleep 5; done")
         limit = f" --limit {args.limit}" if args.limit else ""
-        run = (f"{serve} {wait} && python3 -m inkling_sre.eval.run_eval --data inkling_sre/data/eval --model policy "
-               f"--backend openai --base_url http://127.0.0.1:8000/v1 --seed {args.seed} --workers {args.concurrency}"
-               f"{limit} --out {OUT}/results/eval_{args.tag}_sglang_seed{args.seed}.json")
+        evals = " && ".join(
+            f"python3 -m inkling_sre.eval.run_eval --data inkling_sre/data/eval --model policy --backend openai "
+            f"--base_url http://127.0.0.1:8000/v1 --seed {s} --workers {args.concurrency}{limit} "
+            f"--out {OUT}/results/eval_{args.tag}_sglang_seed{s}.json" for s in seeds)
+        run = f"{serve} {wait} && {evals}"
         # `;` not `&&` before the server: `a && b &` would put the whole setup chain (and its cd) in the background
         return f"{sglang_setup(args.repo, args.commit)} || exit 1; {run}"
     elif args.step == "sft":
@@ -102,6 +107,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--adapter", default="")
     ap.add_argument("--out", default=f"{OUT}/checkpoints/inkling-sre-sft-merged")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--seeds", default="", help="evaluate_sglang: comma-separated seeds served by one boot, e.g. 0,1,2")
     ap.add_argument("--tag", default="base")
     ap.add_argument("--limit", type=int, default=10, help="smoke: items; evaluate_sglang: 0 = all")
     ap.add_argument("--concurrency", type=int, default=64, help="evaluate_sglang: requests in flight")
