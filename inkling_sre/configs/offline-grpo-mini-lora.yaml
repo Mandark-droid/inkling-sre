@@ -11,6 +11,9 @@
 model_name_or_path: checkpoints/inkling-sre-sft-merged
 pad_token: "<|endoftext|>"
 moe_balancing: none
+# Halo's fused FlexAttention kernel for Inkling 2 (relative-logits bias and sink in the kernel; no stock flash kernel
+# takes either term); it also keeps packed documents apart. Halo picks it on CUDA anyway: pinned here for the record.
+attn_implementation: inkling2_relative_flex
 
 use_peft: true
 lora_dropout: 0.0

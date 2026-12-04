@@ -1,7 +1,7 @@
 """inkling-sre on Hugging Face Jobs: the same steps as modal_app.py, on one H200 (`--flavor h200`), Halo 1.3.0 image.
 
-The job clones this repository at a pushed commit and copies the `inkling_sre` package next to the image's Halo, so
-what ran is exactly a commit of the public branch. Data and checkpoints live in a private HF Storage Bucket mounted at
+The job clones this repository at a pushed commit and puts its `halo`, `scripts` and `inkling_sre` in place of the
+image's, so what ran is exactly a commit of the public branch (the image supplies the dependencies). Data and checkpoints live in a private HF Storage Bucket mounted at
 /outputs (data/ uploaded with `hf buckets cp`, checkpoints written by the jobs).
 
     python -m inkling_sre.launch.hf_jobs <step> --bucket <user>/inkling-sre --commit <sha> [step options] [--submit]
@@ -26,7 +26,10 @@ def setup(repo: str, commit: str) -> str:
     return " && ".join([
         f"git clone -q {shlex.quote(repo)} /tmp/src",
         f"git -C /tmp/src checkout -q {shlex.quote(commit)}",
-        "cp -r /tmp/src/inkling_sre /workspace/inkling_sre",
+        # the branch's own Halo (its base commit), not the image's copy: the image predates the Halo update that
+        # trains an Inkling message's thinking with its answer; the image's copies are moved aside
+        "mv /workspace/halo /tmp/image_halo && mv /workspace/scripts /tmp/image_scripts",
+        "cp -r /tmp/src/halo /tmp/src/scripts /tmp/src/inkling_sre /workspace/",
         f"mkdir -p {OUT}/checkpoints {OUT}/results {OUT}/hf /workspace/data",
         f"ln -sfn {OUT}/data /workspace/data/inkling-sre",
         "cd /workspace",
