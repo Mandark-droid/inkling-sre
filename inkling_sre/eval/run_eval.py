@@ -127,7 +127,14 @@ def transformers_generator(model_id: str, adapter: str | None, seed: int, params
     tok.padding_side = "left"
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
-    model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=torch.bfloat16, device_map="auto")
+    try:
+        model = AutoModelForCausalLM.from_pretrained(model_id, dtype=torch.bfloat16, device_map="auto")
+    except ValueError:
+        # Inkling-2 checkpoints are multimodal composites (Inkling2LoopForConditionalGeneration for Mini), which the
+        # causal-LM auto class does not map; the image-text-to-text class loads them and generates from text alone
+        from transformers import AutoModelForImageTextToText
+
+        model = AutoModelForImageTextToText.from_pretrained(model_id, dtype=torch.bfloat16, device_map="auto")
     if adapter:
         from peft import PeftModel
 
