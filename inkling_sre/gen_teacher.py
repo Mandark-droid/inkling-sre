@@ -91,6 +91,57 @@ def make_client(base_url: str, api_key: str, model: str, temperature: float, max
     return call
 
 
+def native_body(prompt_ids: list[int], temperature: float, max_tokens: int, top_p: float) -> dict:
+    """SGLang's native /generate request: the prompt as token ids (rendered by the caller with the model's own chat
+    template), special tokens kept in the output text."""
+    return {"input_ids": prompt_ids,
+            "sampling_params": {"temperature": temperature, "top_p": top_p, "max_new_tokens": max_tokens,
+                                "skip_special_tokens": False}}
+
+
+def parse_native(data: dict) -> dict:
+    """The sampler's row fields from a /generate response; the text is the whole turn, split by answer.split_turn."""
+    meta = data.get("meta_info", {})
+    finish = meta.get("finish_reason")
+    finish = finish.get("type") if isinstance(finish, dict) else finish
+    raw = data["text"]
+    turn = split_turn(raw)
+    reasoning, content = turn if turn else ("", final_content(raw))
+    return {"content": content, "reasoning": reasoning, "raw": raw, "turn_ok": turn is not None,
+            "finish_reason": finish,
+            "usage": {"prompt_tokens": meta.get("prompt_tokens", 0), "completion_tokens": meta.get("completion_tokens", 0)}}
+
+
+def make_native_client(base_url: str, tokenizer_id: str, temperature: float, max_tokens: int, top_p: float,
+                       reasoning_effort: str | None):
+    """Policy sampling through SGLang's native API. Its OpenAI chat layer applies the model's reasoning parser (on
+    by default for Inkling) and drops special tokens, so a turn cannot be split exactly there. Here the prompt is
+    rendered exactly as the eval renders it (user turn only, the given reasoning effort) and sent as token ids."""
+    from transformers import AutoTokenizer
+
+    tok = AutoTokenizer.from_pretrained(tokenizer_id)
+    url = base_url.rstrip("/").removesuffix("/v1") + "/generate"
+
+    def call(prompt: str, seed: int) -> dict:  # seed unused: the server's RNG varies the samples
+        kwargs = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
+        text = tok.apply_chat_template([{"role": "user", "content": prompt}], tokenize=False,
+                                       add_generation_prompt=True, **kwargs)
+        ids = tok(text, add_special_tokens=False)["input_ids"]
+        req = urlrequest.Request(url, data=json.dumps(native_body(ids, temperature, max_tokens, top_p)).encode(),
+                                 headers={"Content-Type": "application/json"})
+        for attempt in range(5):
+            try:
+                with urlrequest.urlopen(req, timeout=900) as resp:
+                    return parse_native(json.loads(resp.read()))
+            except Exception as e:
+                if attempt == 4:
+                    return {"error": f"{type(e).__name__}: {e}"}
+                time.sleep(2 ** attempt * 3)
+        return {"error": "unreachable"}
+
+    return call
+
+
 def run(items: list[dict], out: Path, call, samples: int, workers: int, meta: dict,
         seed_offset: int = 0) -> dict:
     done = done_keys(out)
@@ -149,6 +200,11 @@ def main(argv: list[str] | None = None) -> None:
                     help="send the user turn alone, as the eval and the GRPO rows do (policy sampling)")
     ap.add_argument("--raw", action="store_true",
                     help="vLLM serving Inkling 2: keep special tokens and store thinking and answer apart (policy)")
+    ap.add_argument("--native", action="store_true",
+                    help="SGLang's native /generate with the prompt rendered here as token ids; whole turns kept "
+                         "(policy sampling; --base_url may end in /v1)")
+    ap.add_argument("--tokenizer", default="thinkingmachines/Inkling-2-Mini", help="--native: renders the prompt")
+    ap.add_argument("--top_p", type=float, default=0.95, help="--native: nucleus sampling (the eval's 0.95)")
     args = ap.parse_args(argv)
 
     # --api_key_env none: a local server (vLLM serving the policy for stage-2 sampling) that needs no key.
@@ -159,9 +215,13 @@ def main(argv: list[str] | None = None) -> None:
         items = [json.loads(l) for l in f if l.strip()][: args.limit]
     if any(it["split"] != "train" for it in items):
         raise SystemExit("teacher data is generated for train items only")
-    call = make_client(args.base_url, key, args.model, args.temperature, args.max_tokens, args.reasoning_effort,
-                       system=not args.no_system, raw=args.raw, api_reasoning_effort=args.api_reasoning_effort,
-                       seed_field=args.seed_field)
+    if args.native:
+        call = make_native_client(args.base_url, args.tokenizer, args.temperature, args.max_tokens, args.top_p,
+                                  args.reasoning_effort)
+    else:
+        call = make_client(args.base_url, key, args.model, args.temperature, args.max_tokens, args.reasoning_effort,
+                           system=not args.no_system, raw=args.raw, api_reasoning_effort=args.api_reasoning_effort,
+                           seed_field=args.seed_field)
     meta = {"provider": args.provider, "model": args.model, "temperature": args.temperature}
     stats = run(items, Path(args.out), call, args.samples, args.workers, meta, args.seed_offset)
     print(json.dumps(stats))

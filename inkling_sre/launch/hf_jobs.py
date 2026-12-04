@@ -106,9 +106,11 @@ def step_command(args: argparse.Namespace) -> str:
         items = f"{OUT}/data/{args.items}"
         out = f"{OUT}/results/samples_{args.tag}.jsonl"
         gate_out = f"{OUT}/results/samples_{args.tag}_gate.jsonl"
-        common = (f"python3 -m inkling_sre.gen_teacher --items {items} --model policy "
-                  f"--base_url http://127.0.0.1:8000/v1 --api_key_env none --provider sglang --raw --no_system "
-                  f"--reasoning_effort low --temperature 0.6 --max_tokens 4096")
+        # SGLang's native /generate: its OpenAI chat layer turns on Inkling's reasoning parser by default and drops
+        # special tokens, so the turn came back unsplittable there; the tokenizer comes from the server's local cache
+        common = (f"HF_HOME=/tmp/hf python3 -m inkling_sre.gen_teacher --items {items} --model policy "
+                  f"--base_url http://127.0.0.1:8000/v1 --api_key_env none --provider sglang --native --raw "
+                  f"--no_system --reasoning_effort low --temperature 0.6 --max_tokens 4096")
         gate = (f"{common} --limit 4 --samples 2 --workers 8 --out {gate_out} && python3 -c \"import json,sys; "
                 f"r=[json.loads(l) for l in open('{gate_out}')]; ok=sum(x.get('turn_ok') is True for x in r); "
                 f"print('gate turn_ok', ok, 'of', len(r)); sys.exit(0 if r and ok >= 0.9 * len(r) else 1)\"")
