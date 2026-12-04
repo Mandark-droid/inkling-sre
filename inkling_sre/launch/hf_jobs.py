@@ -64,9 +64,17 @@ def step_command(args: argparse.Namespace) -> str:
         # OpenAI backend sends the same prompts, sampling and reasoning effort as the transformers backend
         # one server boot (weights, CUDA graphs: ~10 min) serves every seed; the weights go to the job's local disk,
         # since a 19 GB download through the bucket mount took 13 min
-        name = args.adapter or args.model
+        # an attention LoRA (a Halo save) is merged into the release first (inkling_sre/merge_attention_lora.py):
+        # the engine then loads the release layout it knows, packed experts untouched
+        name, prep = args.model, ""
+        if args.adapter:
+            prep = (f"HF_HOME=/tmp/hf python3 -c \"from huggingface_hub import snapshot_download as s; "
+                    f"s('{args.model}', local_dir='/tmp/base')\" && python3 -m inkling_sre.merge_attention_lora "
+                    f"--base /tmp/base --adapter {shlex.quote(args.adapter)} --out /tmp/merged && "
+                    f"cp /tmp/merged/merge_report.json {OUT}/results/merge_report_{args.tag}.json || exit 1; ")
+            name = "/tmp/merged"
         seeds = [int(s) for s in str(args.seeds or args.seed).split(",")]
-        serve = (f"HF_HOME=/tmp/hf python3 -m sglang.launch_server --model-path {shlex.quote(name)} "
+        serve = (f"{prep}HF_HOME=/tmp/hf python3 -m sglang.launch_server --model-path {shlex.quote(name)} "
                  f"--served-model-name policy --host 127.0.0.1 --port 8000 --context-length 16384 --tp-size 1 "
                  f"--mem-fraction-static 0.85 --max-running-requests {args.concurrency} --reasoning-parser inkling "
                  f"--random-seed {seeds[0]} > {OUT}/results/sglang_{args.tag}.log 2>&1 &")
