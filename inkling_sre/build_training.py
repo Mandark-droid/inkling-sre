@@ -159,8 +159,14 @@ def build_sft(items: list[dict], samples: list[dict], itbench: list[dict], per_i
     return rows
 
 
-def build_grpo(items: list[dict], samples: list[dict], keep_flat: bool) -> list[dict]:
+def build_grpo(items: list[dict], samples: list[dict], keep_flat: bool, reward: str = "score") -> list[dict]:
+    """reward "score": the exact per-field score. "v2": inkling_sre/grpo_reward.py's completion reward (length cap set
+    by the group's own strict rate, format and grounding penalties; no White Circle term here), which needs each
+    sample's completion token count (`usage.completion_tokens`) and items carrying their prompts."""
     by_id = {it["id"]: it for it in items}
+    if reward == "v2":
+        from inkling_sre.grpo_reward import completion_reward
+        vocab = quality.component_vocabulary(items)
     groups: dict[str, list[dict]] = {}
     for s in samples:
         if "raw" not in s:
@@ -173,6 +179,10 @@ def build_grpo(items: list[dict], samples: list[dict], keep_flat: bool) -> list[
     for item_id, ss in sorted(groups.items()):
         ss.sort(key=lambda s: s["sample"])
         rewards = [float(s["score"]) for s in ss]
+        if reward == "v2":
+            rate = sum(bool(s["strict"]) for s in ss) / len(ss)
+            rewards = [completion_reward(by_id[item_id], s["completion"], s["usage"]["completion_tokens"], rate,
+                                         vocabulary=vocab)["reward"] for s in ss]
         if len(ss) < 2 or (not keep_flat and len(set(rewards)) == 1):
             continue
         rows.append({
@@ -219,6 +229,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--whitecircle")
     ap.add_argument("--wc_weight", type=float, default=0.25)
     ap.add_argument("--keep_flat", action="store_true")
+    ap.add_argument("--reward", choices=("score", "v2"), default="score",
+                    help="grpo: the exact score, or grpo_reward.py's reward (length cap, format, grounding)")
     ap.add_argument("--itbench_cap", type=int, default=400)
     ap.add_argument("--itbench_types", default="fault_classification,fault_symptoms")
     ap.add_argument("--no_thinking", action="store_true", help="SFT on the visible answer only")
@@ -265,7 +277,7 @@ def main(argv: list[str] | None = None) -> None:
             rows, n = drop_flagged(rows, labels)
             print(f"{len(flagged)} flagged; dropped {n} more after selection")
     else:
-        rows = build_grpo(items, samples, args.keep_flat)
+        rows = build_grpo(items, samples, args.keep_flat, args.reward)
         if args.whitecircle:
             rows = merge_whitecircle(rows, read_jsonl([args.whitecircle]), args.wc_weight)
     write_jsonl(rows, args.out)

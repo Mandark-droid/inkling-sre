@@ -6,9 +6,8 @@ image's, so what ran is exactly a commit of the public branch (the image supplie
 
     python -m inkling_sre.launch.hf_jobs <step> --bucket <user>/inkling-sre --commit <sha> [step options] [--submit]
 
-Without --submit it prints the job spec and submits nothing. Steps: smoke, evaluate, evaluate_sglang, sft,
-merge, grpo.
-Stage-2 sampling needs the Inkling-2 vLLM image and runs on Modal (modal_app.py::sample).
+Without --submit it prints the job spec and submits nothing. Steps: smoke, evaluate, evaluate_sglang,
+sample_sglang (GRPO samples from the policy on SGLang), sft, merge, grpo.
 Runs are dry-run by default; pass --submit to launch.
 """
 
@@ -48,6 +47,21 @@ def sglang_setup(repo: str, commit: str) -> str:
     ])
 
 
+def sglang_serve(model: str, tag: str, concurrency: int, seed: int, reasoning_parser: bool = True) -> str:
+    """Start SGLang in the background and poll until it answers; stop if it died (its log is in the bucket).
+    Without the reasoning parser the server returns the turn's text whole, for samples kept with their special
+    tokens (gen_teacher.py --raw)."""
+    parser = " --reasoning-parser inkling" if reasoning_parser else ""
+    serve = (f"HF_HOME=/tmp/hf python3 -m sglang.launch_server --model-path {shlex.quote(model)} "
+             f"--served-model-name policy --host 127.0.0.1 --port 8000 --context-length 16384 --tp-size 1 "
+             f"--mem-fraction-static 0.85 --max-running-requests {concurrency}{parser} "
+             f"--random-seed {seed} > {OUT}/results/sglang_{tag}.log 2>&1 &")
+    wait = ("SRV=$!; until python3 -c \"import urllib.request as u; "
+            "u.urlopen('http://127.0.0.1:8000/v1/models', timeout=3)\" 2>/dev/null; "
+            "do kill -0 $SRV || exit 1; sleep 5; done")
+    return f"{serve} {wait}"
+
+
 def step_command(args: argparse.Namespace) -> str:
     if args.step == "smoke":
         base = (f"python -m inkling_sre.eval.run_eval --data inkling_sre/data/eval --model {BASE_MODEL} "
@@ -76,21 +90,30 @@ def step_command(args: argparse.Namespace) -> str:
                     f"cp /tmp/merged/merge_report.json {OUT}/results/merge_report_{args.tag}.json || exit 1; ")
             name = "/tmp/merged"
         seeds = [int(s) for s in str(args.seeds or args.seed).split(",")]
-        serve = (f"{prep}HF_HOME=/tmp/hf python3 -m sglang.launch_server --model-path {shlex.quote(name)} "
-                 f"--served-model-name policy --host 127.0.0.1 --port 8000 --context-length 16384 --tp-size 1 "
-                 f"--mem-fraction-static 0.85 --max-running-requests {args.concurrency} --reasoning-parser inkling "
-                 f"--random-seed {seeds[0]} > {OUT}/results/sglang_{args.tag}.log 2>&1 &")
-        # poll until the server answers; stop if it died (its log is in the bucket)
-        wait = ("SRV=$!; until python3 -c \"import urllib.request as u; "
-                "u.urlopen('http://127.0.0.1:8000/v1/models', timeout=3)\" 2>/dev/null; "
-                "do kill -0 $SRV || exit 1; sleep 5; done")
         limit = f" --limit {args.limit}" if args.limit else ""
         evals = " && ".join(
             f"python3 -m inkling_sre.eval.run_eval --data inkling_sre/data/eval --model policy --backend openai "
             f"--base_url http://127.0.0.1:8000/v1 --seed {s} --workers {args.concurrency}{limit} "
             f"--out {OUT}/results/eval_{args.tag}_sglang_seed{s}.json" for s in seeds)
-        run = f"{serve} {wait} && {evals}"
+        run = f"{prep}{sglang_serve(name, args.tag, args.concurrency, seeds[0])} && {evals}"
         # `;` not `&&` before the server: `a && b &` would put the whole setup chain (and its cd) in the background
+        return f"{sglang_setup(args.repo, args.commit)} || exit 1; {run}"
+    elif args.step == "sample_sglang":
+        # GRPO groups from the policy itself: K samples per train item at the eval's sampling settings, each turn
+        # kept whole (special tokens) so build_training.py can split it exactly and Halo renders back the sampled
+        # tokens. gen_teacher.py appends row by row and skips done (item, sample) pairs, so a timeout keeps the work
+        # and a rerun resumes. A 4-item gate first: if under 90% of the turns split exactly, stop before the bulk.
+        items = f"{OUT}/data/{args.items}"
+        out = f"{OUT}/results/samples_{args.tag}.jsonl"
+        gate_out = f"{OUT}/results/samples_{args.tag}_gate.jsonl"
+        common = (f"python3 -m inkling_sre.gen_teacher --items {items} --model policy "
+                  f"--base_url http://127.0.0.1:8000/v1 --api_key_env none --provider sglang --raw --no_system "
+                  f"--reasoning_effort low --temperature 0.6 --max_tokens 4096")
+        gate = (f"{common} --limit 4 --samples 2 --workers 8 --out {gate_out} && python3 -c \"import json,sys; "
+                f"r=[json.loads(l) for l in open('{gate_out}')]; ok=sum(x.get('turn_ok') is True for x in r); "
+                f"print('gate turn_ok', ok, 'of', len(r)); sys.exit(0 if r and ok >= 0.9 * len(r) else 1)\"")
+        bulk = f"{common} --samples {args.samples} --workers {args.concurrency} --out {out}"
+        run = f"{sglang_serve(args.model, args.tag, args.concurrency, 0, reasoning_parser=False)} && {gate} && {bulk}"
         return f"{sglang_setup(args.repo, args.commit)} || exit 1; {run}"
     elif args.step == "sft":
         run = (f"python scripts/training/sft.py inkling_sre/configs/sft-mini-lora.yaml "
@@ -99,9 +122,12 @@ def step_command(args: argparse.Namespace) -> str:
         run = (f"python scripts/after_training/merge_peft_adapters.py --adapter_dir {shlex.quote(args.adapter)} "
                f"--output_dir {shlex.quote(args.out)} --device_map auto")
     elif args.step == "grpo":
+        # the config reads data/inkling-sre/grpo.jsonl (Halo takes no --dataset override): the bucket's data/grpo.jsonl
+        # holds the smoke rows for the smoke run and the scored groups for the real one
+        steps = f" --max_steps={args.max_steps} --save_steps={args.max_steps}" if args.max_steps else ""
         run = (f"python scripts/training/grpo/offline.py inkling_sre/configs/offline-grpo-mini-lora.yaml "
-               f"--model_name_or_path={shlex.quote(args.model)} --output_dir={OUT}/checkpoints/inkling-sre-grpo "
-               f"--report_to=none")
+               f"--model_name_or_path={shlex.quote(args.model)} --output_dir={OUT}/checkpoints/{args.tag} "
+               f"--report_to=none{steps}")
     else:
         raise SystemExit(f"unknown step {args.step}")
     return f"{setup(args.repo, args.commit)} && {run}"
@@ -109,7 +135,7 @@ def step_command(args: argparse.Namespace) -> str:
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("step", choices=("smoke", "evaluate", "evaluate_sglang", "sft", "merge", "grpo"))
+    ap.add_argument("step", choices=("smoke", "evaluate", "evaluate_sglang", "sample_sglang", "sft", "merge", "grpo"))
     ap.add_argument("--bucket", required=True, help="<user>/<bucket>, private")
     ap.add_argument("--commit", required=True, help="pushed commit of the public branch to run")
     ap.add_argument("--repo", default=None, help="public clone URL (default: this checkout's origin remote)")
@@ -121,6 +147,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--tag", default="base")
     ap.add_argument("--max_new_tokens", type=int, default=0, help="evaluate: answer cap for a short check (0 = eval default)")
     ap.add_argument("--ids", default="", help="evaluate: item-id file in the repo, to score a fixed subset")
+    ap.add_argument("--items", default="grpo_items.jsonl", help="sample_sglang: item file under the bucket's data/")
+    ap.add_argument("--samples", type=int, default=4, help="sample_sglang: samples per item (the GRPO group size)")
+    ap.add_argument("--max_steps", type=int, default=0, help="grpo: stop after this many steps (smoke runs)")
     ap.add_argument("--limit", type=int, default=10, help="smoke: items; evaluate_sglang: 0 = all")
     ap.add_argument("--concurrency", type=int, default=64, help="evaluate_sglang: requests in flight")
     ap.add_argument("--batch_size", type=int, default=8,
@@ -136,7 +165,7 @@ def main(argv: list[str] | None = None) -> None:
                                    check=True).stdout.strip()
 
     spec = {
-        "image": SGLANG_IMAGE if args.step == "evaluate_sglang" else IMAGE,
+        "image": SGLANG_IMAGE if args.step in ("evaluate_sglang", "sample_sglang") else IMAGE,
         "command": ["bash", "-c", step_command(args)],
         "flavor": "h200",
         "timeout": args.timeout,

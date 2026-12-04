@@ -134,3 +134,20 @@ def test_sft_quality_drops_answers_failing_the_rules_and_counts_why():
     rows = build_sft(items, [late, good], [], per_item=2, thinking=False, quality_vocab={}, drops=drops)
     assert [r["messages"][1]["content"] for r in rows] == [good["completion"]]
     assert drops["answer_block_not_last"] == 1
+
+
+def test_grpo_reward_v2_caps_long_answers_on_items_the_policy_solves():
+    item = {"id": "rcaeval-x", "split": "train", "benchmark": "rcaeval", "prompt": "cart CPU rose",
+            "gold": [{"component": "cart", "reason": "cpu"}], "candidates": ["cart", "front"]}
+    right = "cart CPU rose.\nROOT_CAUSE_COMPONENT: cart\nFAULT_TYPE: cpu"
+    wrong = "front errors.\nROOT_CAUSE_COMPONENT: front\nFAULT_TYPE: cpu"
+
+    def smp(i, text, strict, tokens):
+        return {**policy("rcaeval-x", i, 1.0 if strict else 0.0), "completion": text, "strict": strict,
+                "usage": {"completion_tokens": tokens}}
+    # 3 of 4 right: the item is easy (rate 0.75 > 0.5), so the 1,500-token cap applies and the long right answer
+    # earns nothing
+    samples = [smp(0, right, True, 400), smp(1, right, True, 2000), smp(2, right, True, 500), smp(3, wrong, False, 300)]
+    row = build_grpo([item], samples, keep_flat=False, reward="v2")[0]
+    assert row["rewards"] == [1.0, 0.0, 1.0, 0.0]
+    assert build_grpo([item], samples, keep_flat=False)[0]["rewards"] == [1.0, 1.0, 1.0, 0.0]

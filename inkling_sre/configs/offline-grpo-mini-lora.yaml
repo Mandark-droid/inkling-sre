@@ -1,14 +1,17 @@
-# inkling-sre stage 2: offline GRPO (LoRA) on the SFT model, one H200.
+# inkling-sre stage 2: offline GRPO (a fresh attention LoRA) on the released Inkling-2-Mini, one H200.
 # Environmental GRPO is refused on Mini (no adapter sync), so the policy samples K answers per train item offline
-# (inkling_sre/sample_policy.py), the shared scorer (+ White Circle term) scores them, and this trains on the groups.
-# RISK: Halo documents offline GRPO for decoder-only text models and has not run it on Inkling-2-Mini; the first GPU
-# job checks it on a few rows before any full run.
-# model_name_or_path: the SFT adapter merged into the base (scripts/after_training/merge_peft_adapters.py).
+# (hf_jobs.py sample_sglang: SGLang, turns kept whole), build_training.py grpo --reward v2 scores them
+# (inkling_sre/grpo_reward.py), and this trains on the groups with unequal rewards.
+# Why from the base model: training cannot start from an existing adapter here, and merging an attention LoRA into
+# bf16 weights drops much of its delta (it is about bf16's resolution); the GRPO adapter loads on the base as is.
+# RISK: Halo documents offline GRPO for decoder-only text models and has not run it on Inkling-2-Mini; a short run
+# (hf_jobs.py grpo --max_steps 3) checks it before the full one.
+# Prompts must fit max_prompt_length: longer ones are cut from the start, so the item file keeps only those that fit.
 # Launch:
 #   CUDA_VISIBLE_DEVICES=0 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
 #     python scripts/training/grpo/offline.py inkling_sre/configs/offline-grpo-mini-lora.yaml --report_to=none
 
-model_name_or_path: checkpoints/inkling-sre-sft-merged
+model_name_or_path: thinkingmachines/Inkling-2-Mini
 pad_token: "<|endoftext|>"
 moe_balancing: none
 # Halo's fused FlexAttention kernel for Inkling 2 (relative-logits bias and sink in the kernel; no stock flash kernel
@@ -33,7 +36,7 @@ per_device_train_batch_size: 1
 gradient_accumulation_steps: 8
 gradient_checkpointing_kwargs:
   use_reentrant: true
-learning_rate: 2.0e-05
+learning_rate: 5.0e-05  # LoRA: higher than a full fine-tune would use (SFT here ran at 1e-4)
 lr_scheduler_type: cosine
 warmup_steps: 3
 num_train_epochs: 1.0
