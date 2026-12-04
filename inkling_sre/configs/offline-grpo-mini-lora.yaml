@@ -34,6 +34,10 @@ max_completion_length: 4096  # the sampling budget: a whole turn, thinking inclu
 
 per_device_train_batch_size: 1
 gradient_accumulation_steps: 8
+# offline GRPO leaves checkpointing off unless set (SFT turns it on); without it one 7k-token row ran out of 140 GB
+gradient_checkpointing: true
+# log-probs from the hidden state in vocabulary tiles: no [tokens x 201k] fp32 logits plane per row
+use_chunked_grpo_logprobs: true
 gradient_checkpointing_kwargs:
   use_reentrant: true
 learning_rate: 5.0e-05  # LoRA: higher than a full fine-tune would use (SFT here ran at 1e-4)
