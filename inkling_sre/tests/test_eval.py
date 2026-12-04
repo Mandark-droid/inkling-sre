@@ -51,3 +51,14 @@ def test_truncation_is_reported_and_rescore_reapplies_scorer():
     assert rows[0]["completion_tokens"] == 4096 and rows[0]["format_ok"] is False
     report2, rows2 = rescore(ITEMS, rows)
     assert report2 == report and [r["score"] for r in rows2] == [r["score"] for r in rows]
+
+
+def test_length_batches_cover_every_prompt_once_and_keep_long_prompts_small():
+    from inkling_sre.eval.run_eval import length_batches
+    lengths = [100, 3000, 200, 100, 6000, 150, 3000]
+    batches = length_batches(lengths, batch_size=3, max_prefill=2 * 3000 ** 2)
+    assert sorted(i for b in batches for i in b) == list(range(len(lengths)))
+    assert all(len(b) <= 3 and len(b) * max(lengths[i] for i in b) ** 2 <= 2 * 3000 ** 2 or len(b) == 1
+               for b in batches)
+    assert [lengths[b[0]] for b in batches] == sorted((lengths[b[0]] for b in batches), reverse=True)
+    assert [len(b) for b in batches] == [1, 2, 3, 1]

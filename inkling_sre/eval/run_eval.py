@@ -117,7 +117,24 @@ def openai_generator(base_url: str, model: str, seed: int, params: dict, workers
     return generate
 
 
-def transformers_generator(model_id: str, adapter: str | None, seed: int, params: dict, batch_size: int = 8):
+def length_batches(lengths: list[int], batch_size: int, max_prefill: float) -> list[list[int]]:
+    """Indices grouped longest prompt first (an out-of-memory batch fails in the first minutes, not the last); a
+    batch grows while it has fewer than batch_size prompts and (prompts x its longest prompt^2) stays within
+    max_prefill. Eager attention holds a full prompt x prompt matrix per sequence and head during prefill, so long
+    prompts go in small batches and short ones in full ones."""
+    order = sorted(range(len(lengths)), key=lambda i: (-lengths[i], i))
+    batches: list[list[int]] = []
+    for i in order:
+        b = batches[-1] if batches else None
+        if b and len(b) < batch_size and (len(b) + 1) * lengths[b[0]] ** 2 <= max_prefill:
+            b.append(i)
+        else:
+            batches.append([i])
+    return batches
+
+
+def transformers_generator(model_id: str, adapter: str | None, seed: int, params: dict, batch_size: int = 8,
+                           max_prefill: float = 2e8):
     """Left-padded batches. Whether Inkling's looped architecture gives the same greedy output batched as alone is
     checked on the GPU by the smoke step (--batch_size 1 vs 8 at --temperature 0), not assumed."""
     import torch
@@ -145,13 +162,12 @@ def transformers_generator(model_id: str, adapter: str | None, seed: int, params
 
     def generate(prompts: list[str]) -> list[dict]:
         torch.manual_seed(seed)
-        out = []
-        for i in range(0, len(prompts), batch_size):
-            texts = [tok.apply_chat_template([{"role": "user", "content": p}], tokenize=False,
-                                             add_generation_prompt=True,
-                                             reasoning_effort=params["reasoning_effort"])
-                     for p in prompts[i:i + batch_size]]
-            enc = tok(texts, return_tensors="pt", padding=True).to(model.device)
+        chats = [tok.apply_chat_template([{"role": "user", "content": p}], tokenize=False, add_generation_prompt=True,
+                                         reasoning_effort=params["reasoning_effort"]) for p in prompts]
+        lengths = [len(tok(c, add_special_tokens=False)["input_ids"]) for c in chats]
+        results: dict[int, dict] = {}
+        for idx in length_batches(lengths, batch_size, max_prefill):
+            enc = tok([chats[i] for i in idx], return_tensors="pt", padding=True).to(model.device)
             sample = params["temperature"] > 0
             with torch.no_grad():
                 gen = model.generate(**enc, do_sample=sample, temperature=params["temperature"] if sample else None,
@@ -160,12 +176,13 @@ def transformers_generator(model_id: str, adapter: str | None, seed: int, params
             new = gen[:, enc["input_ids"].shape[1]:]
             # Keep special tokens: the scorer splits Inkling's thinking from its final text on them.
             texts = tok.batch_decode(new, skip_special_tokens=False)
-            for row, text in zip(new.tolist(), texts):
+            for i, row, text in zip(idx, new.tolist(), texts):
                 ended = eos in row
-                out.append({"completion": text, "truncated": not ended,
-                            "completion_tokens": row.index(eos) + 1 if ended else len(row)})
-            print(f"generated {len(out)}/{len(prompts)}", file=sys.stderr, flush=True)
-        return out
+                results[i] = {"completion": text, "truncated": not ended,
+                              "completion_tokens": row.index(eos) + 1 if ended else len(row)}
+            print(f"generated {len(results)}/{len(prompts)} (batch {len(idx)}, prompt <= {lengths[idx[0]]} tokens)",
+                  file=sys.stderr, flush=True)
+        return [results[i] for i in range(len(prompts))]
 
     return generate
 
@@ -181,7 +198,9 @@ def main(argv: list[str] | None = None) -> dict:
     ap.add_argument("--limit", type=int, help="score only the first N items (smoke tests)")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out", default="eval_results.json")
-    ap.add_argument("--batch_size", type=int, default=8, help="transformers backend")
+    ap.add_argument("--batch_size", type=int, default=8, help="transformers backend: most prompts per batch")
+    ap.add_argument("--max_prefill", type=float, default=2e8,
+                    help="transformers backend: cap on prompts x longest prompt^2 (tokens) per batch, against OOM")
     ap.add_argument("--rescore", help="saved results JSON: re-apply the current scorer to its completions, no generation")
     for k, v in DEFAULTS.items():
         ap.add_argument(f"--{k}", type=type(v), default=v)
@@ -198,11 +217,11 @@ def main(argv: list[str] | None = None) -> dict:
         if args.backend == "openai":
             gen = openai_generator(args.base_url, args.model, args.seed, params, args.workers)
         else:
-            gen = transformers_generator(args.model, args.adapter, args.seed, params, args.batch_size)
+            gen = transformers_generator(args.model, args.adapter, args.seed, params, args.batch_size, args.max_prefill)
         t = time.time()
         report, rows = evaluate(items, gen)
         report.update({"model": args.model, "adapter": args.adapter, "seed": args.seed, "backend": args.backend,
-                       "params": params, "batch_size": args.batch_size, "minutes": round((time.time() - t) / 60, 1)})
+                       "params": params, "batch_size": args.batch_size, "max_prefill": args.max_prefill, "minutes": round((time.time() - t) / 60, 1)})
     Path(args.out).write_text(json.dumps({"report": report, "rows": rows}, indent=1), encoding="utf-8")
     print(json.dumps(report, indent=1))
     return report
