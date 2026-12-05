@@ -175,8 +175,9 @@ def step_command(args: argparse.Namespace) -> str:
         run = f"{prep}{sglang_serve(name, args.tag, args.concurrency, 0, reasoning_parser=False)} && {gate} && {bulk}"
         return f"{sglang_setup(args.repo, args.commit)} || exit 1; {run}"
     elif args.step == "sft":
-        run = (f"python scripts/training/sft.py inkling_sre/configs/sft-mini-lora.yaml "
-               f"--output_dir={OUT}/checkpoints/inkling-sre-sft --report_to=none")
+        out = args.tag if args.tag != "base" else "inkling-sre-sft"
+        run = (f"python scripts/training/sft.py {shlex.quote(args.config)} "
+               f"--output_dir={OUT}/checkpoints/{out} --report_to=none{train_args(args)}")
     elif args.step == "merge":
         run = (f"python scripts/after_training/merge_peft_adapters.py --adapter_dir {shlex.quote(args.adapter)} "
                f"--output_dir {shlex.quote(args.out)} --device_map auto")
@@ -224,6 +225,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--repo", default=None, help="public clone URL (default: this checkout's origin remote)")
     ap.add_argument("--model", default=BASE_MODEL)
     ap.add_argument("--adapter", default="")
+    ap.add_argument("--config", default="inkling_sre/configs/sft-mini-lora.yaml", help="sft: Halo config in the repo")
     ap.add_argument("--adapters", default="", help="evaluate_sglang, sample_sglang, dpo, grpo: adapters folded into "
                     "the release in order, comma-separated")
     ap.add_argument("--base_seeds", default="", help="evaluate_sglang: also serve the release after the policy and "
