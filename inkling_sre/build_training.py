@@ -22,6 +22,13 @@ Offline GRPO (`grpo`): one row per item, every sample of the item as a completio
   exactly (`turn_ok` false) or that hit the token limit is dropped, as no rendering reproduces it. Groups whose
   rewards are all equal carry no signal and are dropped unless --keep_flat. With --whitecircle, the White Circle score that
   scripts/before_training/score_offline_grpo.py wrote for the same rows is added: reward = task + wc_weight * wc.
+
+DPO (`dpo`): preference pairs from the policy's own whole turns (build_dpo below), for scripts/training/preference/dpo.py.
+    python -m inkling_sre.build_training dpo --items ... --samples <policy samples> --out <dpo jsonl>
+        [--max_total_tokens 7000] [--meta_out <pairs meta>] [--longest 8] [--drops_out <json>]
+
+Item pick (`pick`): train items to sample a policy on, capped per benchmark, items with mixed earlier outcomes first.
+    python -m inkling_sre.build_training pick --items ... --samples <earlier samples> --caps rcaeval=417 --out <items>
 """
 
 from __future__ import annotations
@@ -197,6 +204,81 @@ def build_grpo(items: list[dict], samples: list[dict], keep_flat: bool, reward: 
     return rows
 
 
+def pick_items(items: list[dict], samples: list[dict], caps: dict[str, int]) -> list[dict]:
+    """Train items for policy sampling, at most caps[benchmark] each (a benchmark not in caps: all of its items).
+    Items an earlier policy got right on some samples and wrong on others come first (they give preference pairs),
+    then the rest in a fixed hash order."""
+    rate: dict[str, list[bool]] = {}
+    for s in samples:
+        rate.setdefault(s["item_id"], []).append(bool(s.get("strict")))
+
+    def key(it):
+        r = rate.get(it["id"], [])
+        mixed = bool(r) and 0 < sum(r) < len(r)
+        return (not mixed, zlib.crc32(it["id"].encode()))
+    out = []
+    for bench in sorted({it["benchmark"] for it in items}):
+        pool = sorted((it for it in items if it["benchmark"] == bench and it["split"] == "train"), key=key)
+        out += pool[:caps.get(bench, len(pool))]
+    return out
+
+
+def build_dpo(items: list[dict], samples: list[dict], max_total_tokens: int, drops: Counter | None = None
+              ) -> tuple[list[dict], list[dict]]:
+    """Preference pairs from the policy's own samples (on-policy DPO), up to two per train item, both sides whole
+    turns the policy finished (`turn_ok`, finish "stop"): Halo renders a turn closed and drops empty replies, so a turn
+    cut at the token limit cannot stand as a rejected answer.
+    - right_vs_wrong: chosen = the shortest strict answer, rejected = the longest wrong one;
+    - short_vs_long: chosen = the shortest strict answer, rejected = a strict answer at least twice as long (the
+      length signal: same verdict, fewer tokens).
+    A pair is dropped if prompt + its longer side exceed max_total_tokens (DPO truncates to max_length, which would
+    cut the answer). Returns the rows (prompt/chosen/rejected/reasoning_effort only, as the trainer reads them) and
+    one metadata row per pair (item, kind, sample ids, token counts)."""
+    drops = drops if drops is not None else Counter()
+    by_id = {it["id"]: it for it in items}
+    groups: dict[str, list[dict]] = {}
+    for s in samples:
+        if "raw" not in s:
+            raise ValueError(f"sample {s['item_id']}/{s['sample']} has no raw turn: sample the policy with --raw")
+        if s["item_id"] not in by_id or by_id[s["item_id"]]["split"] != "train":
+            drops["not a train item"] += 1
+            continue
+        if not s.get("turn_ok") or s.get("finish_reason") != "stop":
+            drops["unfinished or unsplit turn"] += 1
+            continue
+        groups.setdefault(s["item_id"], []).append(s)
+
+    def ntok(s):
+        return s["usage"]["completion_tokens"]
+
+    def msg(s):
+        return [{"role": "assistant", "content": s["completion"],
+                 **({"reasoning_content": s["reasoning"]} if s.get("reasoning") else {})}]
+    rows, meta = [], []
+    for item_id, ss in sorted(groups.items()):
+        ss.sort(key=lambda s: (ntok(s), s["sample"]))
+        right = [s for s in ss if s["strict"]]
+        wrong = [s for s in ss if not s["strict"]]
+        pairs = []
+        if right and wrong:
+            pairs.append(("right_vs_wrong", right[0], max(wrong, key=lambda s: (ntok(s), -s["sample"]))))
+        if len(right) >= 2 and ntok(right[-1]) >= 2 * ntok(right[0]):
+            pairs.append(("short_vs_long", right[0], right[-1]))
+        if not pairs:
+            drops["no pair (all wrong, or right answers of similar length)"] += 1
+        for kind, c, r in pairs:
+            total = max(c["usage"]["prompt_tokens"] + ntok(c), r["usage"]["prompt_tokens"] + ntok(r))
+            if total > max_total_tokens:
+                drops["pair over max_total_tokens"] += 1
+                continue
+            rows.append({"prompt": [{"role": "user", "content": by_id[item_id]["prompt"]}], "chosen": msg(c),
+                         "rejected": msg(r), "reasoning_effort": REASONING_EFFORT})
+            meta.append({"item_id": item_id, "benchmark": by_id[item_id].get("benchmark", ""), "kind": kind,
+                         "chosen_sample": c["sample"], "rejected_sample": r["sample"], "chosen_tokens": ntok(c),
+                         "rejected_tokens": ntok(r), "total_tokens": total})
+    return rows, meta
+
+
 def merge_whitecircle(rows: list[dict], scored: list[dict], weight: float) -> list[dict]:
     """`scored` is score_offline_grpo.py's output for the same rows (same order), whose `rewards` are White Circle
     scores in [0, 1]."""
@@ -220,7 +302,7 @@ def write_jsonl(rows: list[dict], path: str) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("kind", choices=("sft", "grpo"))
+    ap.add_argument("kind", choices=("sft", "grpo", "dpo", "pick"))
     ap.add_argument("--items", nargs="+", required=True)
     ap.add_argument("--samples", nargs="+", required=True)
     ap.add_argument("--out", required=True)
@@ -249,6 +331,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--second_ratio", type=float, default=1.3,
                     help="--select shortest keeps a second answer only if at most this many times the first's length")
     ap.add_argument("--drops_out", help="write the drop reasons (counts) as JSON here")
+    ap.add_argument("--meta_out", help="dpo: one metadata row per pair (item, kind, samples, tokens)")
+    ap.add_argument("--caps", default="", help="pick: per-benchmark item caps, e.g. rcaeval=417,cloudopsbench=150")
+    ap.add_argument("--longest", type=int, default=0, help="dpo: also write the N longest pairs to <out>.longest.jsonl "
+                    "(a memory check before training)")
     args = ap.parse_args(argv)
     items, samples = read_jsonl(args.items), read_jsonl(args.samples)
     if args.kind == "sft":
@@ -276,6 +362,22 @@ def main(argv: list[str] | None = None) -> None:
         if labels:  # flagged teacher answers were passed over above (the next answer of the item fills in)
             rows, n = drop_flagged(rows, labels)
             print(f"{len(flagged)} flagged; dropped {n} more after selection")
+    elif args.kind == "pick":
+        caps = {k: int(v) for k, v in (c.split("=") for c in args.caps.split(",") if c)}
+        rows = pick_items(items, samples, caps)
+        print("picked:", dict(Counter(r["benchmark"] for r in rows)))
+    elif args.kind == "dpo":
+        drops = Counter()
+        rows, meta = build_dpo(items, samples, args.max_total_tokens, drops)
+        print("drops:", dict(drops), "| pairs:", dict(Counter(m["kind"] for m in meta)),
+              "| by benchmark:", dict(Counter(m["benchmark"] for m in meta)))
+        if args.drops_out:
+            Path(args.drops_out).write_text(json.dumps(dict(drops), indent=1), encoding="utf-8")
+        if args.meta_out:
+            write_jsonl(meta, args.meta_out)
+        if args.longest:
+            order = sorted(range(len(rows)), key=lambda i: -meta[i]["total_tokens"])[:args.longest]
+            write_jsonl([rows[i] for i in order], str(Path(args.out).with_suffix(".longest.jsonl")))
     else:
         rows = build_grpo(items, samples, args.keep_flat, args.reward)
         if args.whitecircle:

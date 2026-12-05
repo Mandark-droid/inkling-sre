@@ -151,3 +151,53 @@ def test_grpo_reward_v2_caps_long_answers_on_items_the_policy_solves():
     row = build_grpo([item], samples, keep_flat=False, reward="v2")[0]
     assert row["rewards"] == [1.0, 0.0, 1.0, 0.0]
     assert build_grpo([item], samples, keep_flat=False)[0]["rewards"] == [1.0, 1.0, 1.0, 0.0]
+
+
+def dpo_sample(item, i, strict, tokens, finish="stop", turn_ok=True, prompt_tokens=100):
+    return {**policy(item, i, 1.0 if strict else 0.0, finish=finish, turn_ok=turn_ok), "strict": strict,
+            "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": tokens}}
+
+
+def test_dpo_pairs_shortest_right_against_longest_wrong_and_long_right():
+    from inkling_sre.build_training import build_dpo
+    samples = [dpo_sample("a", 0, True, 900), dpo_sample("a", 1, True, 300), dpo_sample("a", 2, False, 500),
+               dpo_sample("a", 3, False, 700),
+               # b: right answers of similar length, no wrong one -> no pair
+               dpo_sample("b", 0, True, 300), dpo_sample("b", 1, True, 400),
+               # eval items never pair
+               dpo_sample("e", 0, True, 100), dpo_sample("e", 1, False, 900)]
+    rows, meta = build_dpo(ITEMS, samples, max_total_tokens=7000)
+    assert [(m["kind"], m["chosen_sample"], m["rejected_sample"]) for m in meta] == [
+        ("right_vs_wrong", 1, 3), ("short_vs_long", 1, 0)]
+    assert rows[0]["prompt"] == [{"role": "user", "content": "PA"}]
+    assert rows[0]["chosen"] == [{"role": "assistant", "content": "a-1", "reasoning_content": "T"}]
+    assert rows[0]["rejected"][0]["content"] == "a-3"
+    assert set(rows[0]) == {"prompt", "chosen", "rejected", "reasoning_effort"}
+
+
+def test_dpo_never_uses_cut_or_unsplit_turns_and_drops_over_long_pairs():
+    from collections import Counter
+
+    from inkling_sre.build_training import build_dpo
+    samples = [dpo_sample("a", 0, True, 300), dpo_sample("a", 1, False, 4096, finish="length"),
+               dpo_sample("a", 2, False, 800, turn_ok=False),
+               dpo_sample("b", 0, True, 300), dpo_sample("b", 1, False, 6000)]
+    drops = Counter()
+    rows, meta = build_dpo(ITEMS, samples, max_total_tokens=5000, drops=drops)
+    assert rows == [] and meta == []
+    assert drops["unfinished or unsplit turn"] == 2 and drops["pair over max_total_tokens"] == 1
+    with pytest.raises(ValueError, match="--raw"):
+        build_dpo(ITEMS, [s("a", 0, 1.0)], 7000)
+
+
+def test_pick_items_caps_per_benchmark_mixed_first_train_only():
+    from inkling_sre.build_training import pick_items
+    items = [{"id": f"r{i}", "benchmark": "rcaeval", "split": "train"} for i in range(5)] + \
+            [{"id": "o1", "benchmark": "openrca", "split": "train"}, {"id": "o2", "benchmark": "openrca", "split": "eval"}]
+    samples = [{"item_id": "r3", "strict": True}, {"item_id": "r3", "strict": False},
+               {"item_id": "r1", "strict": True}, {"item_id": "r1", "strict": True}]
+    out = pick_items(items, samples, {"rcaeval": 2})
+    assert [it["id"] for it in out if it["benchmark"] == "rcaeval"][0] == "r3"
+    assert len([it for it in out if it["benchmark"] == "rcaeval"]) == 2
+    assert [it["id"] for it in out if it["benchmark"] == "openrca"] == ["o1"]
+    assert out == pick_items(list(reversed(items)), samples, {"rcaeval": 2})

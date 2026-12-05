@@ -1,0 +1,57 @@
+# inkling-sre stage 2: on-policy DPO (a fresh attention LoRA) on the SFT model, one H200.
+# Starting point: the SFT adapter folded into the release (inkling_sre/merge_attention_lora.py), passed as
+# --model_name_or_path (hf_jobs.py dpo folds it in the job). The reference is that same model with the adapter
+# disabled (PEFT), so no second copy is loaded.
+# Data: build_training.py dpo on the SFT model's own samples (hf_jobs.py sample_sglang --adapters <sft>): per train
+# item, the shortest correct finished turn against the longest wrong one, and against a correct one at least twice as
+# long (the length signal). Both sides are whole sampled turns; Halo renders them back token for token.
+# The update is meant to be about as large as the SFT adapter's (relative size ~0.005 of the attention weights), so
+# that folding it into bf16 weights for serving keeps it: lr as SFT's, an SFT term on the chosen side against the
+# chosen log-probs falling (likelihood displacement).
+# RISK: Halo lists DPO for other model families, not Inkling 2; hf_jobs.py dpo runs 2 steps on the longest pairs first.
+# Launch:
+#   CUDA_VISIBLE_DEVICES=0 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+#     python scripts/training/preference/dpo.py inkling_sre/configs/dpo-mini-lora.yaml \
+#     --model_name_or_path=<folded SFT checkpoint> --report_to=none
+
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+pad_token: "<|endoftext|>"
+moe_balancing: none
+attn_implementation: inkling2_relative_flex
+
+use_peft: true
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+
+reasoning_effort_field: reasoning_effort  # "low", as the eval runs
+dataset:
+- data/inkling-sre/dpo.jsonl
+
+beta: 0.1
+loss_type: [sigmoid, sft]
+loss_weights: [1.0, 1.0]
+
+# TRL truncates prompt + completion to max_length (keep_start); build_training.py dpo drops pairs whose prompt +
+# longer side exceed 7,000 tokens, so nothing is cut. Chosen and rejected run as one concatenated forward.
+max_length: 7168
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 8
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 3
+num_train_epochs: 2.0
+seed: 0
+
+output_dir: checkpoints/inkling-sre-dpo
+save_strategy: steps
+save_steps: 20
+save_total_limit: 4
+save_only_model: true
+logging_steps: 1
+logging_first_step: true
