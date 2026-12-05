@@ -1,0 +1,49 @@
+# Self-distillation SFT (selfdistill.py rows: the model's own correct turns, sampled with a fault-signature guide in
+# the prompt and trained without it). Same model, LoRA and kernel settings as sft-mini-lora.yaml; ~600 short rows, so
+# gradient accumulation 4, 3 epochs, an adapter saved per epoch (checkpoints are chosen on a held-out train slice).
+# (verified layout: rows up to ~9.8k tokens fit a 96 GB budget; ours are at most 7.4k).
+# Data: inkling_sre/build_training.py sft -> teacher answers (with thinking) that score strict on train items, each
+# trained turn at most 4,000 Inkling tokens (eval generates up to 4,096), + labeler-filtered ITBench rows.
+# Checked offline with scripts/before_training/prepare_dataset.py (same knobs): no row dropped or cut.
+# Launch (from the repo root):
+#   CUDA_VISIBLE_DEVICES=0 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+#     python scripts/training/sft.py inkling_sre/configs/sft-mini-lora.yaml --report_to=none
+
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+pad_token: "<|endoftext|>"
+moe_balancing: none
+# Halo's fused FlexAttention kernel for Inkling 2 (relative-logits bias and sink in the kernel; no stock flash kernel
+# takes either term); it also keeps packed documents apart. Halo picks it on CUDA anyway: pinned here for the record.
+attn_implementation: inkling2_relative_flex
+
+use_peft: true
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+
+reasoning_effort_field: reasoning_effort  # "low", as the eval runs
+dataset:
+- data/inkling-sre/sft_v81.jsonl
+conversation_field: messages
+assistant_message_template: "<|message_model|>"
+test_size: 0.03
+dataset_num_proc: 8
+
+packing: true
+max_length: 8192
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 4
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 5
+num_train_epochs: 3.0
+seed: 0
+
+output_dir: checkpoints/inkling-sre-sft-v81
+save_strategy: epoch
+save_total_limit: 3
+eval_strategy: epoch
+logging_steps: 1
