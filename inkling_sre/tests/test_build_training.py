@@ -201,3 +201,31 @@ def test_pick_items_caps_per_benchmark_mixed_first_train_only():
     assert len([it for it in out if it["benchmark"] == "rcaeval"]) == 2
     assert [it["id"] for it in out if it["benchmark"] == "openrca"] == ["o1"]
     assert out == pick_items(list(reversed(items)), samples, {"rcaeval": 2})
+
+
+def test_grpo_v2_white_circle_term_splits_an_all_correct_group_and_needs_every_verdict():
+    from collections import Counter
+
+    from inkling_sre.build_training import wc_key
+    item = {"id": "rcaeval-x", "split": "train", "benchmark": "rcaeval", "prompt": "cart CPU rose",
+            "gold": [{"component": "cart", "reason": "cpu"}], "candidates": ["cart", "front"]}
+    right = "cart CPU rose.\nROOT_CAUSE_COMPONENT: cart\nFAULT_TYPE: cpu"
+
+    def smp(i):
+        return {**policy("rcaeval-x", i, 1.0), "completion": right, "strict": True, "usage": {"completion_tokens": 300}}
+    samples = [smp(i) for i in range(4)]
+    # all four right and equally short: flat without White Circle
+    assert build_grpo([item], samples, keep_flat=False, reward="v2") == []
+    pols = ["p1", "p2", "p3", "p4", "p5"]
+    clean, padded = {p: False for p in pols}, {**{p: False for p in pols}, **{p: True for p in pols[:3]}}
+    wc = {wc_key(samples[0]): clean, wc_key(samples[1]): padded, wc_key(samples[2]): clean, wc_key(samples[3]): clean}
+    rows = build_grpo([item], samples, keep_flat=False, reward="v2", wc=wc, wc_policies=pols)
+    assert len(rows) == 1
+    r = rows[0]["rewards"]
+    assert r[0] == r[2] == r[3] > r[1]
+    drops = Counter()
+    del wc[wc_key(samples[3])]
+    assert build_grpo([item], samples, keep_flat=False, reward="v2", wc=wc, wc_policies=pols, drops=drops) == []
+    assert drops["strict sample without a White Circle verdict"] == 1
+    with pytest.raises(ValueError):
+        build_grpo([item], samples, keep_flat=False, reward="score", wc=wc, wc_policies=pols)

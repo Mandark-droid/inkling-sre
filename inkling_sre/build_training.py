@@ -15,6 +15,7 @@ SFT (`sft`): one conversation per kept teacher sample, plus the filtered ITBench
 
 Offline GRPO (`grpo`): one row per item, every sample of the item as a completion, our score as its reward.
     python -m inkling_sre.build_training grpo --items ... --samples ... --out <grpo jsonl>
+        [--reward v2 [--wc_graded <wc_grade.py out> --wc_policies <id>...]]
         [--whitecircle <Halo-scored jsonl> --wc_weight 0.25] [--keep_flat]
   `prompt`/`completions`/`rewards` as scripts/training/grpo/offline.py reads them. Each completion is the whole model
   turn the policy sampled, its thinking as `reasoning_content` beside the answer, so the template renders back exactly
@@ -166,13 +167,26 @@ def build_sft(items: list[dict], samples: list[dict], itbench: list[dict], per_i
     return rows
 
 
-def build_grpo(items: list[dict], samples: list[dict], keep_flat: bool, reward: str = "score") -> list[dict]:
+def wc_key(s: dict) -> str:
+    """A sample's key in inkling_sre/wc_grade.py's output."""
+    return f"{s['item_id']}#{s.get('model', '')}#{s['sample']}"
+
+
+def build_grpo(items: list[dict], samples: list[dict], keep_flat: bool, reward: str = "score",
+               wc: dict[str, dict[str, bool]] | None = None, wc_policies: list[str] | None = None,
+               drops: Counter | None = None) -> list[dict]:
     """reward "score": the exact per-field score. "v2": inkling_sre/grpo_reward.py's completion reward (length cap set
-    by the group's own strict rate, format and grounding penalties; no White Circle term here), which needs each
-    sample's completion token count (`usage.completion_tokens`) and items carrying their prompts."""
+    by the group's own strict rate, format and grounding penalties), which needs each sample's completion token count
+    (`usage.completion_tokens`) and items carrying their prompts. With `wc` (wc_grade.py verdicts: sample key ->
+    policy -> violated) and `wc_policies`, v2 adds the White Circle process term to strict-correct samples, with the
+    per-group rubric dropout; a group whose strict sample has no verdict is dropped (counted in `drops`), so every
+    correct answer in a kept group is judged on the same terms."""
     by_id = {it["id"]: it for it in items}
+    drops = drops if drops is not None else Counter()
+    if wc is not None and (reward != "v2" or not wc_policies):
+        raise ValueError("White Circle verdicts need reward v2 and the policy ids")
     if reward == "v2":
-        from inkling_sre.grpo_reward import completion_reward
+        from inkling_sre.grpo_reward import group_rewards
         vocab = quality.component_vocabulary(items)
     groups: dict[str, list[dict]] = {}
     for s in samples:
@@ -188,9 +202,17 @@ def build_grpo(items: list[dict], samples: list[dict], keep_flat: bool, reward: 
         rewards = [float(s["score"]) for s in ss]
         if reward == "v2":
             rate = sum(bool(s["strict"]) for s in ss) / len(ss)
-            rewards = [completion_reward(by_id[item_id], s["completion"], s["usage"]["completion_tokens"], rate,
-                                         vocabulary=vocab)["reward"] for s in ss]
+            flags = None
+            if wc is not None:
+                flags = [wc.get(wc_key(s)) if s["strict"] else None for s in ss]
+                if any(s["strict"] and f is None for s, f in zip(ss, flags)):
+                    drops["strict sample without a White Circle verdict"] += 1
+                    continue
+            rewards = [r["reward"] for r in group_rewards(
+                by_id[item_id], [s["completion"] for s in ss], [s["usage"]["completion_tokens"] for s in ss], rate,
+                wc_flags=flags, policies=wc_policies if wc is not None else None, vocabulary=vocab)]
         if len(ss) < 2 or (not keep_flat and len(set(rewards)) == 1):
+            drops["fewer than 2 samples or equal rewards"] += 1
             continue
         rows.append({
             "id": item_id,
@@ -332,6 +354,8 @@ def main(argv: list[str] | None = None) -> None:
                     help="--select shortest keeps a second answer only if at most this many times the first's length")
     ap.add_argument("--drops_out", help="write the drop reasons (counts) as JSON here")
     ap.add_argument("--meta_out", help="dpo: one metadata row per pair (item, kind, samples, tokens)")
+    ap.add_argument("--wc_graded", nargs="*", default=[], help="grpo v2: wc_grade.py outputs (White Circle verdicts)")
+    ap.add_argument("--wc_policies", nargs="*", default=[], help="grpo v2: the White Circle policy ids graded")
     ap.add_argument("--caps", default="", help="pick: per-benchmark item caps, e.g. rcaeval=417,cloudopsbench=150")
     ap.add_argument("--longest", type=int, default=0, help="dpo: also write the N longest pairs to <out>.longest.jsonl "
                     "(a memory check before training)")
@@ -379,7 +403,15 @@ def main(argv: list[str] | None = None) -> None:
             order = sorted(range(len(rows)), key=lambda i: -meta[i]["total_tokens"])[:args.longest]
             write_jsonl([rows[i] for i in order], str(Path(args.out).with_suffix(".longest.jsonl")))
     else:
-        rows = build_grpo(items, samples, args.keep_flat, args.reward)
+        wc = None
+        if args.wc_graded:
+            wc = {r["key"]: r["flags"] for r in read_jsonl(args.wc_graded) if r.get("error") is None}
+        drops = Counter()
+        rows = build_grpo(items, samples, args.keep_flat, args.reward, wc=wc, wc_policies=args.wc_policies or None,
+                          drops=drops)
+        print("drops:", dict(drops))
+        if args.drops_out:
+            Path(args.drops_out).write_text(json.dumps(dict(drops), indent=1), encoding="utf-8")
         if args.whitecircle:
             rows = merge_whitecircle(rows, read_jsonl([args.whitecircle]), args.wc_weight)
     write_jsonl(rows, args.out)
