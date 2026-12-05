@@ -72,3 +72,23 @@ def test_dev_split_benchmark_wildcard():
                                                                           for i in range(10)]
     a = dev_split(its, 0.2, {"genaiops:*": 0.05, "genaiops:none": 0.2})
     assert len(a) == 1 + 2
+
+
+def test_scrub_strips_references_and_keeps_the_rule():
+    from inkling_sre.selfdistill import scrub_refs, GUIDE_WORDS
+    t = "Hmm. Field notes: cpu or disk both raise CPU. But field notes say BadRequestError is the call site's."
+    out = scrub_refs(t)
+    assert out == "Hmm. Cpu or disk both raise CPU. But BadRequestError is the call site's."
+    assert not GUIDE_WORDS.search(out)
+    its = [item(1)]
+    ss = [sample(1, k, thinking="Field notes: cart cpu up, memory up 1.4x") for k in range(2)]
+    rows = build_rows(its, ss, guides=[GUIDE], scrub=True, copy_check=False)
+    assert rows[0]["messages"][1]["reasoning_content"] == "Cart cpu up, memory up 1.4x"
+
+
+def test_copy_check_off_keeps_restated_rules():
+    its = [item(1)]
+    t = "cart cpu: under CPU stress memory also creeps up while disk keeps it flat"
+    ss = [sample(1, k, thinking=t) for k in range(2)]
+    assert build_rows(its, ss, guides=[GUIDE]) == []
+    assert len(build_rows(its, ss, guides=[GUIDE], copy_check=False)) == 1

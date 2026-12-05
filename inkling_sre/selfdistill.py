@@ -45,6 +45,7 @@ EVIDENCE = {
     "socket": [r"socket"],
 }
 GUIDE_WORDS = re.compile(r"\b(guide|field notes?|the notes|notes say|per the notes|as instructed above)\b", re.I)
+REF = re.compile(r"\b(?:(?:per|as|from) (?:the )?|the )?field notes?(?: (?:explicitly |also |clearly )?(?:say|says|state|states|note|notes|mention|mentions)(?: that)?)?\s*:?\s*", re.I)
 MARKDOWN = re.compile(r"^\s*(#{1,6}\s|\*\*|\|)", re.M)
 
 
@@ -93,9 +94,17 @@ def shingles(text: str, n: int = 5) -> set[str]:
     return {" ".join(w[i:i + n]) for i in range(len(w) - n + 1)}
 
 
-def mentions_guide(text: str, guide_shingles: set[str], prompt: str) -> bool:
+def scrub_refs(text: str) -> str:
+    """Remove explicit references to the guide ("Field notes: X" -> "X"), keeping the statement itself."""
+    out = REF.sub("", text)
+    return re.sub(r"(^|[.!?]\s+|\n)([a-z])", lambda m: m.group(1) + m.group(2).upper(), out)
+
+
+def mentions_guide(text: str, guide_shingles: set[str], prompt: str, copy_check: bool = True) -> bool:
     if GUIDE_WORDS.search(text):
         return True
+    if not copy_check:
+        return False
     own = guide_shingles - shingles(prompt)
     return bool(own & shingles(text))
 
@@ -112,7 +121,10 @@ def cites_evidence(it: dict, thinking: str) -> bool:
 
 def build_rows(items: list[dict], samples: list[dict], guides: list[str] = (), min_correct: int = 2,
                max_completion_tokens: int | None = None, max_answer_chars: int | None = None,
-               per_class_cap: int | None = None, drops: Counter | None = None) -> list[dict]:
+               per_class_cap: int | None = None, drops: Counter | None = None, scrub: bool = False,
+               copy_check: bool = True) -> list[dict]:
+    """scrub: strip explicit references to the guide from guided samples before the checks (the stated rule stays);
+    copy_check: also drop samples sharing a 5-word run with a guide (off when restated rules are wanted)."""
     by_id = {it["id"]: it for it in items}
     drops = drops if drops is not None else Counter()
     gsh = set().union(*(shingles(g) for g in guides)) if guides else set()
@@ -134,6 +146,11 @@ def build_rows(items: list[dict], samples: list[dict], guides: list[str] = (), m
             drops["item_below_min_correct"] += 1
             continue
         thinking, answer = (s.get("reasoning") or "").strip(), s["completion"].strip()
+        if scrub and s.get("guide"):
+            t2 = scrub_refs(thinking)
+            if t2 != thinking:
+                drops["scrubbed_refs (kept)"] += 1
+            thinking = t2.strip()
         if not thinking:
             drops["no_thinking"] += 1
             continue
@@ -144,7 +161,7 @@ def build_rows(items: list[dict], samples: list[dict], guides: list[str] = (), m
         if (max_answer_chars and len(answer) > max_answer_chars) or MARKDOWN.search(answer):
             drops["answer_style"] += 1
             continue
-        if mentions_guide(thinking + "\n" + answer, gsh, it["prompt"]):
+        if mentions_guide(thinking + "\n" + answer, gsh, it["prompt"], copy_check):
             drops["mentions_guide"] += 1
             continue
         if not cites_evidence(it, thinking):
@@ -200,6 +217,8 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--max_answer_chars", type=int)
     r.add_argument("--per_class_cap", type=int)
     r.add_argument("--drops_out")
+    r.add_argument("--scrub_refs", action="store_true", help="strip 'Field notes:'-style references (guided samples)")
+    r.add_argument("--no_copy_check", action="store_true", help="keep samples that restate the guide's rules")
     a = ap.parse_args(argv)
     items = read_jsonl(a.items)
     if a.cmd == "dev":
@@ -213,7 +232,7 @@ def main(argv: list[str] | None = None) -> None:
     samples = read_jsonl(a.samples)
     drops: Counter = Counter()
     kw = dict(guides=guides, min_correct=a.min_correct, max_completion_tokens=a.max_completion_tokens,
-              max_answer_chars=a.max_answer_chars)
+              max_answer_chars=a.max_answer_chars, scrub=a.scrub_refs, copy_check=not a.no_copy_check)
     train = build_rows([i for i in items if i["id"] not in dev], samples, per_class_cap=a.per_class_cap,
                        drops=drops, **kw)
     write_jsonl(train, a.out)
