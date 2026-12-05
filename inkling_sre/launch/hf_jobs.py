@@ -176,7 +176,8 @@ def step_command(args: argparse.Namespace) -> str:
         return f"{sglang_setup(args.repo, args.commit)} || exit 1; {run}"
     elif args.step == "sft":
         out = args.tag if args.tag != "base" else "inkling-sre-sft"
-        run = (f"python scripts/training/sft.py {shlex.quote(args.config)} "
+        # tokenize in process, as dpo/grpo do: a forked tokenizing worker died on this image (job 6b146e75)
+        run = (f"HALO_DATASET_NUM_PROC=1 python scripts/training/sft.py {shlex.quote(args.config)} "
                f"--output_dir={OUT}/checkpoints/{out} --report_to=none{train_args(args)}")
     elif args.step == "merge":
         run = (f"python scripts/after_training/merge_peft_adapters.py --adapter_dir {shlex.quote(args.adapter)} "
