@@ -75,3 +75,21 @@ def test_ids_selects_a_fixed_subset(tmp_path):
     import pytest as _pytest
     with _pytest.raises(SystemExit):
         re_.main(["--data", "inkling_sre/data/eval", "--model", "x", "--ids", str(bad), "--rescore", "unused.json"])
+
+
+def test_compare_is_paired_by_item_and_averages_seeds(tmp_path):
+    import json
+
+    from inkling_sre.eval.compare import compare
+
+    def write(name, strict):
+        rows = [{"id": f"rcaeval-{i}", "strict": s, "truncated": False} for i, s in enumerate(strict)]
+        p = tmp_path / name
+        p.write_text(json.dumps({"rows": rows}), encoding="utf-8")
+        return str(p)
+    base = [write("b0", [1, 0, 0, 0]), write("b1", [1, 0, 0, 0])]
+    ours = [write("o0", [1, 1, 0, 0]), write("o1", [1, 0, 0, 0])]
+    r = compare(ours, base, resamples=200)
+    assert r["diff_points"] == 12.5 and r["base"] == 0.25
+    assert r["ci95_points"][0] <= 12.5 <= r["ci95_points"][1]
+    assert r["by_benchmark"]["rcaeval"]["items"] == 4
