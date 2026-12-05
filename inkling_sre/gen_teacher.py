@@ -147,6 +147,61 @@ def make_native_client(base_url: str, tokenizer_id: str, temperature: float, max
     return call
 
 
+def completions_body(model: str, prompt_ids: list[int], temperature: float, max_tokens: int, top_p: float,
+                     seed: int) -> dict:
+    """vLLM's OpenAI /v1/completions request: the prompt as token ids rendered with the model's own chat template,
+    special tokens kept in the output, so a reasoning parser on the server cannot strip the thinking."""
+    return {"model": model, "prompt": prompt_ids, "temperature": temperature, "top_p": top_p,
+            "max_tokens": max_tokens, "seed": seed, "skip_special_tokens": False}
+
+
+def parse_completions(data: dict) -> dict:
+    """The sampler's row fields from a /v1/completions response (whole turn, split by answer.split_turn)."""
+    choice = data["choices"][0]
+    raw = choice["text"]
+    turn = split_turn(raw)
+    reasoning, content = turn if turn else ("", final_content(raw))
+    return {"content": content, "reasoning": reasoning, "raw": raw, "turn_ok": turn is not None,
+            "finish_reason": choice.get("finish_reason"), "usage": data.get("usage", {})}
+
+
+def add_guide(prompt: str, guide: str, marker: str) -> str:
+    """The prompt with the guide placed just before the first occurrence of the marker (the instruction line)."""
+    i = prompt.find(marker)
+    if i < 0:
+        raise ValueError(f"marker {marker!r} not in prompt")
+    return prompt[:i] + guide.strip() + "\n\n" + prompt[i:]
+
+
+def make_completions_client(base_url: str, model: str, tokenizer_id: str, temperature: float, max_tokens: int,
+                            top_p: float, reasoning_effort: str | None):
+    """Policy sampling through vLLM's /v1/completions with the prompt rendered here (user turn only, the given
+    reasoning effort), as the eval renders it."""
+    from transformers import AutoTokenizer
+
+    tok = AutoTokenizer.from_pretrained(tokenizer_id)
+    url = base_url.rstrip("/") + "/completions"
+
+    def call(prompt: str, seed: int) -> dict:
+        kwargs = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
+        text = tok.apply_chat_template([{"role": "user", "content": prompt}], tokenize=False,
+                                       add_generation_prompt=True, **kwargs)
+        ids = tok(text, add_special_tokens=False)["input_ids"]
+        body = completions_body(model, ids, temperature, max_tokens, top_p, seed)
+        req = urlrequest.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        for attempt in range(5):
+            try:
+                with urlrequest.urlopen(req, timeout=900) as resp:
+                    return parse_completions(json.loads(resp.read()))
+            except Exception as e:
+                if attempt == 4:
+                    return {"error": f"{type(e).__name__}: {e}"}
+                time.sleep(2 ** attempt * 3)
+        return {"error": "unreachable"}
+
+    return call
+
+
 class Budget:
     """A spend cap across calls (and, through the ledger file, across runs). Thread-safe."""
 
@@ -180,7 +235,9 @@ class Budget:
 
 
 def run(items: list[dict], out: Path, call, samples: int, workers: int, meta: dict,
-        budget: Budget | None = None, seed_offset: int = 0) -> dict:
+        budget: Budget | None = None, seed_offset: int = 0, transform=None) -> dict:
+    """transform, if given, changes the prompt that is sent (e.g. add_guide); scoring and the stored row refer to
+    the item as it is."""
     done = done_keys(out)
     jobs = [(it, s) for it in items for s in range(samples) if (it["id"], s) not in done]
     lock = threading.Lock()
@@ -191,7 +248,8 @@ def run(items: list[dict], out: Path, call, samples: int, workers: int, meta: di
         w = budget.reserve(it["prompt"]) if budget else None
         if budget and w is None:
             return
-        r = call(it["prompt"], s + seed_offset)  # a later round over the same items needs new seeds
+        sent = transform(it["prompt"]) if transform else it["prompt"]
+        r = call(sent, s + seed_offset)  # a later round over the same items needs new seeds
         cost = budget.book(w, r.get("usage", {})) if budget else None
         with lock:
             if "error" in r:
@@ -248,7 +306,15 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--native", action="store_true",
                     help="SGLang's native /generate with the prompt rendered here as token ids; whole turns kept "
                          "(policy sampling; --base_url may end in /v1)")
-    ap.add_argument("--tokenizer", default="thinkingmachines/Inkling-2-Mini", help="--native: renders the prompt")
+    ap.add_argument("--completions", action="store_true",
+                    help="vLLM's /v1/completions with the prompt rendered here as token ids; whole turns kept even "
+                         "when the server runs a reasoning parser (policy sampling)")
+    ap.add_argument("--guide", help="text file placed in the sent prompt before --guide_marker; rows keep the item's "
+                                    "own prompt (context distillation)")
+    ap.add_argument("--guide_marker", default="You are an SRE on call",
+                    help="the guide goes just before this text")
+    ap.add_argument("--tokenizer", default="thinkingmachines/Inkling-2-Mini",
+                    help="--native/--completions: renders the prompt")
     ap.add_argument("--top_p", type=float, default=0.95, help="--native: nucleus sampling (the eval's 0.95)")
     ap.add_argument("--price_in", type=float, help="USD per million prompt tokens (with --budget_usd)")
     ap.add_argument("--price_out", type=float, help="USD per million completion tokens (with --budget_usd)")
@@ -270,15 +336,26 @@ def main(argv: list[str] | None = None) -> None:
         items = [json.loads(l) for l in f if l.strip()][: args.limit]
     if any(it["split"] != "train" for it in items):
         raise SystemExit("teacher data is generated for train items only")
-    if args.native:
+    transform = None
+    meta_guide = {}
+    if args.guide:
+        guide = Path(args.guide).read_text(encoding="utf-8")
+        for it in items:
+            add_guide(it["prompt"], guide, args.guide_marker)  # fail before any call if a prompt lacks the marker
+        transform = lambda p: add_guide(p, guide, args.guide_marker)  # noqa: E731
+        meta_guide = {"guide": Path(args.guide).name}
+    if args.completions:
+        call = make_completions_client(args.base_url, args.model, args.tokenizer, args.temperature, args.max_tokens,
+                                       args.top_p, args.reasoning_effort)
+    elif args.native:
         call = make_native_client(args.base_url, args.tokenizer, args.temperature, args.max_tokens, args.top_p,
                                   args.reasoning_effort)
     else:
         call = make_client(args.base_url, key, args.model, args.temperature, args.max_tokens, args.reasoning_effort,
                            system=not args.no_system, raw=args.raw, api_reasoning_effort=args.api_reasoning_effort,
                            seed_field=args.seed_field)
-    meta = {"provider": args.provider, "model": args.model, "temperature": args.temperature}
-    stats = run(items, Path(args.out), call, args.samples, args.workers, meta, budget, args.seed_offset)
+    meta = {"provider": args.provider, "model": args.model, "temperature": args.temperature, **meta_guide}
+    stats = run(items, Path(args.out), call, args.samples, args.workers, meta, budget, args.seed_offset, transform)
     print(json.dumps(stats))
 
 
