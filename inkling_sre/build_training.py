@@ -175,7 +175,8 @@ def wc_key(s: dict) -> str:
 def build_grpo(items: list[dict], samples: list[dict], keep_flat: bool, reward: str = "score",
                wc: dict[str, dict[str, bool]] | None = None, wc_policies: list[str] | None = None,
                drops: Counter | None = None) -> list[dict]:
-    """reward "score": the exact per-field score. "v2": inkling_sre/grpo_reward.py's completion reward (length cap set
+    """reward "score": the exact per-field score (partial credit). "strict": 1 for a strictly correct answer, else 0,
+    so no wrong answer is pushed up and a group without a correct answer is flat (dropped unless keep_flat). "v2": inkling_sre/grpo_reward.py's completion reward (length cap set
     by the group's own strict rate, format and grounding penalties), which needs each sample's completion token count
     (`usage.completion_tokens`) and items carrying their prompts. With `wc` (wc_grade.py verdicts: sample key ->
     policy -> violated) and `wc_policies`, v2 adds the White Circle process term to strict-correct samples, with the
@@ -207,7 +208,7 @@ def build_grpo(items: list[dict], samples: list[dict], keep_flat: bool, reward: 
     rows = []
     for item_id, ss in sorted(groups.items()):
         ss.sort(key=lambda s: s["sample"])
-        rewards = [float(s["score"]) for s in ss]
+        rewards = [float(bool(s["strict"])) if reward == "strict" else float(s["score"]) for s in ss]
         if reward == "v2":
             rate = sum(bool(s["strict"]) for s in ss) / len(ss)
             flags = None
@@ -341,7 +342,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--whitecircle")
     ap.add_argument("--wc_weight", type=float, default=0.25)
     ap.add_argument("--keep_flat", action="store_true")
-    ap.add_argument("--reward", choices=("score", "v2"), default="score",
+    ap.add_argument("--reward", choices=("score", "strict", "v2"), default="score",
                     help="grpo: the exact score, or grpo_reward.py's reward (length cap, format, grounding)")
     ap.add_argument("--itbench_cap", type=int, default=400)
     ap.add_argument("--itbench_types", default="fault_classification,fault_symptoms")
