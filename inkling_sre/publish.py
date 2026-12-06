@@ -12,8 +12,9 @@ refuses to stage when:
 - two subsets share a row `id` (derived rows, such as SFT rows, point at their item by `item_id`, which may repeat).
 --extra copies further files (e.g. labels) into the repo without making them subsets; --notes appends a section to
 the card.
-The model command takes eval result files written by `run_eval.py` with the transformers backend (the judged path)
-and refuses any other backend's numbers. It reports mean and spread over seeds; nothing is typed in by hand.
+The model command takes eval result files written by `run_eval.py`, all from one backend (--backend: transformers, the
+judged path, by default; vllm for runs served with the adapter as an exact LoRA on one server), and states the backend
+on the card. It reports mean and spread over seeds; nothing is typed in by hand. --notes appends a section.
 
 --push creates the repo private (never public) and uploads the staged folder. Scan the staged folder before
 making anything public. Uploading into a repo that is already public needs --public_ok (an explicit opt-in).
@@ -129,12 +130,13 @@ Each source keeps its own licence; cite the original work when you use its part 
 {notes}"""
 
 
-def summarize(paths: list[str]) -> dict:
+def summarize(paths: list[str], backend: str = "transformers") -> dict:
     reports = []
     for p in paths:
         rep = json.loads(Path(p).read_text(encoding="utf-8"))["report"]
-        if rep.get("backend") != "transformers":
-            raise SystemExit(f"{p}: backend {rep.get('backend')!r}; only transformers-backend runs are reported")
+        got = "vllm" if rep.get("backend") == "openai" else rep.get("backend")
+        if got != backend:
+            raise SystemExit(f"{p}: backend {rep.get('backend')!r}; this card reports {backend} runs only")
         reports.append(rep)
     keys = sorted({k for r in reports for k, v in r.items() if isinstance(v, dict) and "strict" in v})
     out = {"seeds": [r.get("seed") for r in reports], "model": reports[0].get("model"),
@@ -146,7 +148,8 @@ def summarize(paths: list[str]) -> dict:
     return out
 
 
-def model_card(base: dict, ours: dict, dataset_url: str, code_url: str) -> str:
+def model_card(base: dict, ours: dict, dataset_url: str, code_url: str, backend: str = "transformers",
+               notes: str = "") -> str:
     def pct(x: float) -> str:
         return f"{100 * x:.1f}"
 
@@ -167,15 +170,17 @@ datasets:
 
 # inkling-sre: Inkling-2-Mini post-trained for incident root-cause analysis
 
-A LoRA adapter for `{base['model']}`, trained with Halo (SFT on verified answers, then offline GRPO with an exact
-reward). Code: {code_url}. Data: {dataset_url}.
+A LoRA adapter (attention projections) for `{base['model']}`, trained with Halo by self-distillation SFT: the base
+model's own correct answers, sampled with a fault-signature guide in the prompt and trained without it.
+Code: {code_url}. Data: {dataset_url}.
 
 ## Results
 
 Strict accuracy: an item counts only when every field it asks for is right (RCAEval: service and fault type;
 OpenRCA: every scoring point, as OpenRCA's own `evaluate.py` counts them). This is this project's metric, not
 RCAEval's AC@k. {ours['n_items']} eval items, seeds {ours['seeds']}, `reasoning_effort=low`, up to
-{ours['params'].get('max_new_tokens')} new tokens, temperature {ours['params'].get('temperature')}.
+{ours['params'].get('max_new_tokens')} new tokens, temperature {ours['params'].get('temperature')}, backend {backend}
+(base and adapter served by the same engine).
 
 | | Base | This adapter |
 |---|---|---|
@@ -191,7 +196,8 @@ Reproduce: `bash inkling_sre/eval/run_eval.sh {base['model']} <seed> [adapter]` 
 
 ## Training data sources
 
-{SOURCES}"""
+{SOURCES}
+{notes}"""
 
 
 def push(stage: Path, repo: str, repo_type: str, public_ok: bool = False) -> None:
@@ -220,6 +226,9 @@ def main(argv: list[str] | None = None) -> None:
     m.add_argument("--base", nargs="+", required=True, help="run_eval result files of the base model")
     m.add_argument("--ours", nargs="+", required=True, help="run_eval result files of the adapter")
     m.add_argument("--dataset_url", required=True)
+    m.add_argument("--backend", default="transformers", choices=("transformers", "vllm"))
+    m.add_argument("--base_model", default="thinkingmachines/Inkling-2-Mini")
+    m.add_argument("--notes", help="markdown file appended to the card")
     for p in (d, m):
         p.add_argument("--stage", required=True)
         p.add_argument("--code_url", required=True)
@@ -258,11 +267,14 @@ def main(argv: list[str] | None = None) -> None:
         repo_type = "dataset"
         print(f"staged {sum(map(len, subsets.values()))} rows in {len(subsets)} subsets at {stage}")
     else:
-        base, ours = summarize(args.base), summarize(args.ours)
+        base, ours = summarize(args.base, args.backend), summarize(args.ours, args.backend)
+        base["model"] = args.base_model  # a served run records its served name, not the Hub id
         if base["n_items"] != ours["n_items"]:
             raise SystemExit(f"base scored {base['n_items']} items, ours {ours['n_items']}: not comparable")
         shutil.copytree(args.adapter, stage)
-        (stage / "README.md").write_text(model_card(base, ours, args.dataset_url, args.code_url), encoding="utf-8")
+        notes = "\n" + Path(args.notes).read_text(encoding="utf-8") if args.notes else ""
+        (stage / "README.md").write_text(model_card(base, ours, args.dataset_url, args.code_url, args.backend, notes),
+                                         encoding="utf-8", newline="\n")
         repo_type = "model"
         print(f"staged adapter and card at {stage}")
     if args.push:
