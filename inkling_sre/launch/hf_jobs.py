@@ -208,7 +208,9 @@ def step_command(args: argparse.Namespace) -> str:
         # --adapters: train on the release with the earlier stages folded in (as dpo does)
         prep, name = fold_chain(adapter_list(args), py="python")
         name = name if prep else shlex.quote(args.model)
-        run = (f"HALO_DATASET_NUM_PROC=1 python scripts/training/grpo/offline.py inkling_sre/configs/offline-grpo-mini-lora.yaml "
+        grpo_default = "inkling_sre/configs/offline-grpo-mini-lora.yaml"
+        config = args.config if args.config.split("/")[-1].startswith("offline-grpo") else grpo_default
+        run = (f"HALO_DATASET_NUM_PROC=1 python scripts/training/grpo/offline.py {shlex.quote(config)} "
                f"--model_name_or_path={name} --output_dir={OUT}/checkpoints/{args.tag} "
                f"--report_to=none{steps}{train_args(args)}")
         run = f"{prep} && {run}" if prep else run
@@ -226,7 +228,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--repo", default=None, help="public clone URL (default: this checkout's origin remote)")
     ap.add_argument("--model", default=BASE_MODEL)
     ap.add_argument("--adapter", default="")
-    ap.add_argument("--config", default="inkling_sre/configs/sft-mini-lora.yaml", help="sft: Halo config in the repo")
+    ap.add_argument("--config", default="inkling_sre/configs/sft-mini-lora.yaml", help="sft, grpo: Halo config in the repo (grpo: an offline-grpo-* file)")
     ap.add_argument("--adapters", default="", help="evaluate_sglang, sample_sglang, dpo, grpo: adapters folded into "
                     "the release in order, comma-separated")
     ap.add_argument("--base_seeds", default="", help="evaluate_sglang: also serve the release after the policy and "

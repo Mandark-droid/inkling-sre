@@ -46,3 +46,20 @@ def test_stacking_refuses_adapters_with_different_targets(tmp_path):
     adapter(tmp_path / "b", r=2, alpha=2, seed=1, projs=("q_proj",))
     with pytest.raises(SystemExit):
         export([tmp_path / "a", tmp_path / "b"], tmp_path / "out")
+
+
+def test_peft_format_keeps_training_names_and_the_first_config(tmp_path):
+    a1 = adapter(tmp_path / "sft", r=2, alpha=4, seed=0)
+    a2 = adapter(tmp_path / "grpo", r=3, alpha=6, seed=1)
+    cfg0 = json.loads((tmp_path / "sft" / "adapter_config.json").read_text())
+    cfg0["target_modules"] = "pattern"
+    (tmp_path / "sft" / "adapter_config.json").write_text(json.dumps(cfg0))
+    export([tmp_path / "sft", tmp_path / "grpo"], tmp_path / "out", fmt="peft")
+    cfg = json.loads((tmp_path / "out" / "adapter_config.json").read_text())
+    assert cfg["r"] == cfg["lora_alpha"] == 5 and cfg["target_modules"] == "pattern"
+    path = tmp_path / "out" / "adapter_model.safetensors"
+    header, start = read_header(path)
+    k = PRE.format(2, "o_proj")
+    A, B = read_tensor(path, header, start, f"{k}.lora_A.weight"), read_tensor(path, header, start, f"{k}.lora_B.weight")
+    want = 2 * a1[k + ".lora_B.weight"] @ a1[k + ".lora_A.weight"] + 2 * a2[k + ".lora_B.weight"] @ a2[k + ".lora_A.weight"]
+    np.testing.assert_allclose(B @ A, want, rtol=0.03, atol=0.05)

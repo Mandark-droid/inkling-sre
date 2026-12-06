@@ -1,0 +1,53 @@
+# inkling-sre stage 2 (v9): offline GRPO, a fresh attention LoRA on Inkling-2-Mini with the self-distillation SFT
+# adapter folded in (hf_jobs.py grpo --adapters <sft adapter>; folding a delta of that size keeps ~0.97 of it).
+# Groups: the SFT policy's own K answers per train item (vLLM, whole turns), plus guided answers on the classes where
+# its plain answers never vary (RCAEval disk, loss, mem: the same wrong fault type in every sample), scored by
+# build_training.py grpo --reward v2. Offline GRPO here is an advantage-weighted log-likelihood over stored turns (no
+# ratio to the sampling policy), so a guided turn is trained on its plain prompt like any other completion.
+# kl_beta > 0: the reference is the adapter-disabled model, i.e. the folded SFT model, so the run stays near it.
+# Evaluate the result stacked with the SFT adapter (export_vllm_adapter.py --adapters <sft> <grpo>, --format peft
+# for the transformers eval): exact, no second fold.
+# Launch:
+#   CUDA_VISIBLE_DEVICES=0 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True #     python scripts/training/grpo/offline.py inkling_sre/configs/offline-grpo-mini-lora-v9.yaml --report_to=none
+
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+pad_token: "<|endoftext|>"
+moe_balancing: none
+# Halo's fused FlexAttention kernel for Inkling 2 (relative-logits bias and sink in the kernel; no stock flash kernel
+# takes either term); it also keeps packed documents apart. Halo picks it on CUDA anyway: pinned here for the record.
+attn_implementation: inkling2_relative_flex
+
+use_peft: true
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+
+reasoning_effort_field: reasoning_effort  # "low", as the eval runs
+dataset_num_proc: 1
+dataset:
+- data/inkling-sre/grpo.jsonl  # the launcher puts the scored groups here (bucket data/grpo.jsonl)
+advantage_method: quantile_norm
+loss_type: dapo
+kl_beta: 0.03
+initial_min_log_prob: -0.5
+max_prompt_length: 4096  # OpenRCA train prompts run ~2.2k-3.9k (estimated); the item pool keeps only prompts that fit
+max_completion_length: 4096  # the sampling budget: a whole turn, thinking included
+
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 8
+# offline GRPO leaves checkpointing off unless set (SFT turns it on); without it one 7k-token row ran out of 140 GB
+gradient_checkpointing: true
+# log-probs from the hidden state in vocabulary tiles: no [tokens x 201k] fp32 logits plane per row
+use_chunked_grpo_logprobs: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+learning_rate: 5.0e-05  # LoRA: higher than a full fine-tune would use (SFT here ran at 1e-4)
+lr_scheduler_type: cosine
+warmup_steps: 3
+num_train_epochs: 1.0
+seed: 0
+
+output_dir: checkpoints/inkling-sre-grpo-v9
+save_strategy: steps
+save_steps: 25
+save_total_limit: 8
+logging_steps: 1

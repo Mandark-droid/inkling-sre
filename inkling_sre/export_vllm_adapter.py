@@ -9,7 +9,8 @@ adapter's alpha/r is folded into B in fp32 and the config sets lora_alpha = r, s
 
 Several adapters (stages trained one on top of another) are stacked along the rank: A = [A1; A2], B = [B1 B2], so
 B @ A = B1 @ A1 + B2 @ A2 exactly: the release plus every stage's delta, one adapter, rank r1 + r2. Serve with
-`--enable-lora --max-lora-rank <rank> --lora-target-modules qkvr wo_ud`. Pure Python + numpy.
+`--enable-lora --max-lora-rank <rank> --lora-target-modules qkvr wo_ud`. With --format peft the same stack is written
+under the training names, so the transformers eval (PeftModel) loads every stage as one adapter. Pure Python + numpy.
 """
 
 from __future__ import annotations
@@ -58,11 +59,16 @@ def write_safetensors(path: Path, tensors: dict[str, np.ndarray]) -> None:
             f.write(b)
 
 
-def export(adapters: list[Path], out: Path) -> dict:
+def export(adapters: list[Path], out: Path, fmt: str = "vllm") -> dict:
+    """fmt vllm: release tensor names, for vLLM. fmt peft: the Halo/transformers names the adapters were trained under,
+    for PeftModel.from_pretrained (the transformers eval path); the first adapter's config is kept, r and alpha set."""
     stacked = stack(adapters)
     tensors = {}
     for (layer, proj), (A, B) in stacked.items():
-        base = f"{PREFIX}model.llm.layers.{layer}.attn.{RELEASE_NAME[proj]}"
+        if fmt == "peft":
+            base = f"{PREFIX}model.language_model.layers.{layer}.self_attn.{proj}.linear"
+        else:
+            base = f"{PREFIX}model.llm.layers.{layer}.attn.{RELEASE_NAME[proj]}"
         tensors[f"{base}.lora_A.weight"] = A
         tensors[f"{base}.lora_B.weight"] = B
     rank = {A.shape[0] for A, _ in stacked.values()}
@@ -71,9 +77,14 @@ def export(adapters: list[Path], out: Path) -> dict:
     r = rank.pop()
     out.mkdir(parents=True, exist_ok=False)
     write_safetensors(out / "adapter_model.safetensors", tensors)
-    config = {"peft_type": "LORA", "task_type": "CAUSAL_LM", "r": r, "lora_alpha": r,
-              "target_modules": sorted({RELEASE_NAME[p] for _, p in stacked}), "use_dora": False, "use_rslora": False,
-              "lora_dropout": 0.0, "bias": "none", "base_model_name_or_path": "thinkingmachines/Inkling-2-Mini"}
+    if fmt == "peft":
+        config = json.loads((adapters[0] / "adapter_config.json").read_text(encoding="utf-8"))
+        config.update({"r": r, "lora_alpha": r, "rank_pattern": {}, "alpha_pattern": {}, "inference_mode": True})
+    else:
+        config = {"peft_type": "LORA", "task_type": "CAUSAL_LM", "r": r, "lora_alpha": r,
+                  "target_modules": sorted({RELEASE_NAME[p] for _, p in stacked}), "use_dora": False,
+                  "use_rslora": False, "lora_dropout": 0.0, "bias": "none",
+                  "base_model_name_or_path": "thinkingmachines/Inkling-2-Mini"}
     (out / "adapter_config.json").write_text(json.dumps(config, indent=1), encoding="utf-8")
     report = {"rank": r, "modules": len(stacked), "adapters": [str(a) for a in adapters]}
     (out / "export_report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
@@ -84,8 +95,10 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--adapters", nargs="+", required=True, help="Halo attention adapters, in training order")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--format", default="vllm", choices=("vllm", "peft"),
+                    help="vllm: release tensor names; peft: the training names, for PeftModel.from_pretrained")
     args = ap.parse_args(argv)
-    print(json.dumps(export([Path(a) for a in args.adapters], Path(args.out))))
+    print(json.dumps(export([Path(a) for a in args.adapters], Path(args.out), args.format)))
 
 
 if __name__ == "__main__":

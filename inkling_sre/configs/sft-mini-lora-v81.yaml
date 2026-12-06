@@ -7,7 +7,7 @@
 # Checked offline with scripts/before_training/prepare_dataset.py (same knobs): no row dropped or cut.
 # Launch (from the repo root):
 #   CUDA_VISIBLE_DEVICES=0 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
-#     python scripts/training/sft.py inkling_sre/configs/sft-mini-lora.yaml --report_to=none
+#     python scripts/training/sft.py inkling_sre/configs/sft-mini-lora-v81.yaml --report_to=none
 
 model_name_or_path: thinkingmachines/Inkling-2-Mini
 pad_token: "<|endoftext|>"
@@ -22,11 +22,11 @@ lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v
 
 reasoning_effort_field: reasoning_effort  # "low", as the eval runs
 dataset:
-- data/inkling-sre/sft_v81.jsonl
+- kshitijthakkar/inkling-halo-sre:sft_selfdistill  # the 611 rows on the Hub (public); a local copy works the same
 conversation_field: messages
 assistant_message_template: "<|message_model|>"
 test_size: 0.03
-dataset_num_proc: 8
+dataset_num_proc: 1  # forked tokenize workers died on a hosted H200; one process is fast enough here
 
 packing: true
 max_length: 8192
