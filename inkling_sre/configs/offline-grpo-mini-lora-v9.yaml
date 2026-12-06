@@ -8,7 +8,8 @@
 # Evaluate the result stacked with the SFT adapter (export_vllm_adapter.py --adapters <sft> <grpo>, --format peft
 # for the transformers eval): exact, no second fold.
 # Launch:
-#   CUDA_VISIBLE_DEVICES=0 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True #     python scripts/training/grpo/offline.py inkling_sre/configs/offline-grpo-mini-lora-v9.yaml --report_to=none
+#   CUDA_VISIBLE_DEVICES=0 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+#     python scripts/training/grpo/offline.py inkling_sre/configs/offline-grpo-mini-lora-v9.yaml --report_to=none
 
 model_name_or_path: thinkingmachines/Inkling-2-Mini
 pad_token: "<|endoftext|>"
@@ -29,7 +30,7 @@ advantage_method: quantile_norm
 loss_type: dapo
 kl_beta: 0.03
 initial_min_log_prob: -0.5
-max_prompt_length: 4096  # OpenRCA train prompts run ~2.2k-3.9k (estimated); the item pool keeps only prompts that fit
+max_prompt_length: 6400  # longest group prompt 6,297 tokens (GenAI-ops; 34 of its 90 groups exceed 4,096), never cut
 max_completion_length: 4096  # the sampling budget: a whole turn, thinking included
 
 per_device_train_batch_size: 1
