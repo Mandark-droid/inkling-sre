@@ -5,38 +5,61 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## Track
 
-- Track: <!-- for example opt-gemma or ft-gpt-oss -->
-- Model: <!-- its Hub ID, for example openai/gpt-oss-20b: the same value as extra.model in submission.yaml -->
-- Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
-- Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
-- Best-use tracks: <!-- modal, baseten, nebius, openrouter, firecrawl, lovable, white-circle, or none -->
-- Team lead: <!-- @github-handle -->
-- Branch of the public fork that holds the final code: <!-- for example work -->
+- Track: opt-hf
+- Model: Qwen/Qwen3-4B-Instruct-2507
+- Category (optimization tracks): tokenization
+- Reference row (optimization tracks): qwen3-4b-tokenization-cpu16
+- Best-use tracks: none
+- Team lead: @Mandark-droid
+- Branch of the public fork that holds the final code: opt-hf
 
 ## What changed and why
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+Halo's data preparation tokenized one document per tokenizer call, and a fast tokenizer's regex pre-tokenizer slows
+per character as a text grows. Five small changes under `halo/data` remove that cost without changing any output:
+raw-text and chat rows are tokenized one batch per call (`pipeline/text_rows.py`, `preprocessed/tokenization.py`,
+`chat_render.py`); long texts are encoded in pieces cut only after a line break that a letter or digit follows, for
+tokenizers whose pre-tokenizer provably splits there anyway, now including Qwen2/Qwen3's single-digit pattern and NFC
+normalizer (`split_encode.py`); labels are built in the tokenize map and rejected rows dropped with an Arrow mask
+(`pipeline/rejected_rows.py`); map callables are inherited by forked workers instead of pickled per shard
+(`pipeline/coordinated_map.py`); and a large local JSON Lines file loads in parallel shards (`sources/jsonl_shards.py`).
+Every output batch is byte-identical to the base commit's.
 
 ## Result
 
-<!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
-count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
+On the reference row `qwen3-4b-tokenization-cpu16` (FineWeb-Edu `sample-10BT`, 16 map workers on 16 pinned CPUs, a
+cold run of the whole pinned sample per launch, 3 interleaved repeats per side, no seed): 2,994,666.4 text-tokens/s on
+the base commit, 4,506,865.4 with this change, 1.505x. Checks passed on every repeat: inputs, batch_digests,
+cold_launches, whole_launch. Measured CPU only on a 32-vCPU machine (GCP n2d-standard-32).
+
+| Point | Base (text-tokens/s) | This change | Speedup |
+|---|---|---|---|
+| whole sample | 2,994,666.4 | 4,506,865.4 | 1.505x |
+
+The same branch on the data-processing row `qwen3-4b-data-processing-cpu16`, same machine and run: 2,600.6 to 3,876.4
+rows/s, 1.491x, every check passed (the second artifact). The data-pipeline tests (`tests/cpu/data`) pass on the head:
+1,766 passed, 301 skipped.
 
 ## How to reproduce
 
 ```bash
-# the one command from run.command in submission.yaml
+python scripts/benchmarks/reference/compare.py measure qwen3-4b-tokenization-cpu16
 ```
 
-<!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
+CPU only, 16 CPUs or more (the row pins 16 map workers); about 4 minutes from an empty scratch root and HF cache,
+the tokenizer download and the data build included. The full comparison is
+`compare.py run qwen3-4b-tokenization-cpu16 --base db5cca3f2f529557a50dc9c76d116469dfbbdb32`, then `compare.py report`.
 
 ## What it builds on
 
-<!-- Anyone else's published work you reused, with links, or "nothing". The same entries as builds_on. -->
+Nothing beyond Halo and the libraries it already uses (Hugging Face `datasets` and `tokenizers`).
 
 ## Limits
 
-<!-- Where it does not help, what it costs, what you did not test. -->
+Piecewise encoding applies only to tokenizers whose pre-tokenizer pattern and normalizer are on an explicit
+allow-list (o200k-style, cl100k-style and its single-digit variant; no normalizer or NFC); any other tokenizer is
+encoded whole, as before. Measured on one 32-vCPU cloud machine, 3 repeats per side; other CPUs will give other
+absolute rates.
 
 ## Acknowledgment
 
