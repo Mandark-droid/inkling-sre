@@ -48,16 +48,19 @@ END_SAMPLING = "<|content_model_end_sampling|>"
 CHATML_END = "<|im_end|>"
 
 
-def split_chatml_turn(raw: str) -> tuple[str, str] | None:
+def split_chatml_turn(raw: str, thinking_on: bool) -> tuple[str, str] | None:
     """(thinking, answer text) of one ChatML turn (Qwen3.5 family) sampled after the template's generation prompt with
     special tokens kept, or None unless the template renders it back byte-identical: the answer ends with `<|im_end|>`,
     which a server may leave off (vLLM drops the stop token); with thinking on (prompt ends `<think>\\n`) the reply is
-    `T\\n</think>\\n\\nC`, with thinking off (prompt ends `<think>\\n\\n</think>\\n\\n`) it is `C`. The template trims T
-    and C, so a T or C with surrounding whitespace is refused rather than trained on tokens the model did not sample.
-    A reply cut by the token cap also parses; callers drop it by its finish reason, as for Inkling turns."""
+    `T\\n</think>\\n\\nC`, with thinking off (prompt ends `<think>\\n\\n</think>\\n\\n`) it is `C`, and a reply that
+    writes its own `</think>` there is refused (the template would render that thinking inside a second think block).
+    The template trims T and C, so a T or C with surrounding whitespace is refused rather than trained on tokens the
+    model did not sample. A reply cut by the token cap also parses; callers drop it by its finish reason."""
     raw = raw.removesuffix(CHATML_END)
     thinking, text = "", raw
-    if "</think>" in raw:
+    if ("</think>" in raw) != thinking_on:
+        return None
+    if thinking_on:
         head, text = raw.split("</think>", 1)
         if not head.endswith("\n") or not text.startswith("\n\n"):
             return None
@@ -69,16 +72,16 @@ def split_chatml_turn(raw: str) -> tuple[str, str] | None:
     return thinking, text
 
 
-def split_turn(raw: str, chatml: bool = False) -> tuple[str, str] | None:
+def split_turn(raw: str, chatml: bool = False, thinking_on: bool = False) -> tuple[str, str] | None:
     """(thinking, answer text) of one model turn sampled with its special tokens kept: with `chatml` (the sampled
-    model's template is ChatML, e.g. Qwen3.5) see :func:`split_chatml_turn`. Otherwise one Inkling 2 turn, or None
-    unless the
+    model's template is ChatML, e.g. Qwen3.5; `thinking_on` when its generation prompt left thinking open) see
+    :func:`split_chatml_turn`. Otherwise one Inkling 2 turn, or None unless the
     turn is exactly what the chat template writes for an assistant message with those two fields:
     `<|message_model|><|content_thinking|>T<|end_message|>` (only when T is not empty), then
     `<|message_model|><|content_text|>C<|end_message|>`, then the end-of-sampling token, which a server may leave off.
     A turn that renders back byte-identical trains on exactly the tokens the model sampled."""
     if chatml:
-        return split_chatml_turn(raw)
+        return split_chatml_turn(raw, thinking_on)
     raw = raw.removesuffix(END_SAMPLING)
     m = re.fullmatch(r"(?:<\|message_model\|><\|content_thinking\|>(.*?)<\|end_message\|>)?"
                      r"<\|message_model\|><\|content_text\|>(.*?)<\|end_message\|>", raw, re.DOTALL)

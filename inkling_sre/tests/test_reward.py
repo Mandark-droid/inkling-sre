@@ -223,11 +223,14 @@ def test_split_turn_chatml():
 
     assert split_turn("A\nB<|im_end|>", chatml=True) == ("", "A\nB")  # thinking off
     assert split_turn("A\nB", chatml=True) == ("", "A\nB")  # stop token dropped by the server
-    assert split_turn("T\n</think>\n\nC<|im_end|>", chatml=True) == ("T", "C")  # thinking on
+    assert split_turn("T\n</think>\n\nC<|im_end|>", chatml=True, thinking_on=True) == ("T", "C")
+    # thinking off: the template closed the think block in the prompt, so a second </think> cannot render back
+    assert split_turn("T\n</think>\n\nC<|im_end|>", chatml=True) is None
+    assert split_turn("still thinking", chatml=True, thinking_on=True) is None  # cut before </think>
     assert split_turn("A<|im_end|>") is None  # without chatml it is not an Inkling turn
     assert split_turn("C\n<|im_end|>", chatml=True) is None  # the template trims C: would not render back
-    assert split_turn("T</think>\n\nC", chatml=True) is None
-    assert split_turn("\n</think>\n\nC", chatml=True) is None  # empty thinking
+    assert split_turn("T</think>\n\nC", chatml=True, thinking_on=True) is None
+    assert split_turn("\n</think>\n\nC", chatml=True, thinking_on=True) is None  # empty thinking
     assert split_turn("A<|im_end|><|im_start|>user", chatml=True) is None
 
 

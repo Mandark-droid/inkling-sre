@@ -150,12 +150,12 @@ def completions_body(model: str, prompt_ids: list[int], temperature: float, max_
             "max_tokens": max_tokens, "seed": seed, "skip_special_tokens": False}
 
 
-def parse_completions(data: dict, chatml: bool = False) -> dict:
+def parse_completions(data: dict, chatml: bool = False, thinking_on: bool = False) -> dict:
     """The sampler's row fields from a /v1/completions response (whole turn, split by answer.split_turn; `chatml`
     when the policy's template is ChatML)."""
     choice = data["choices"][0]
     raw = choice["text"]
-    turn = split_turn(raw, chatml)
+    turn = split_turn(raw, chatml, thinking_on)
     reasoning, content = turn if turn else ("", final_content(raw))
     return {"content": content, "reasoning": reasoning, "raw": raw, "turn_ok": turn is not None,
             "finish_reason": choice.get("finish_reason"), "usage": data.get("usage", {})}
@@ -184,12 +184,13 @@ def make_completions_client(base_url: str, model: str, tokenizer_id: str, temper
         text = tok.apply_chat_template([{"role": "user", "content": prompt}], tokenize=False,
                                        add_generation_prompt=True, **kwargs)
         ids = tok(text, add_special_tokens=False)["input_ids"]
+        thinking_on = chatml and text.endswith("<think>\n")
         body = completions_body(model, ids, temperature, max_tokens, top_p, seed)
         req = urlrequest.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
         for attempt in range(5):
             try:
                 with urlrequest.urlopen(req, timeout=900) as resp:
-                    return parse_completions(json.loads(resp.read()), chatml)
+                    return parse_completions(json.loads(resp.read()), chatml, thinking_on)
             except Exception as e:
                 if attempt == 4:
                     return {"error": f"{type(e).__name__}: {e}"}
