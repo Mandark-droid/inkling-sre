@@ -10,9 +10,7 @@ update this file in the same commit as the manifest, and state no number here th
 - Category (optimization tracks): not applicable
 - Reference row (optimization tracks): not applicable
 - Best-use tracks: white-circle
-- Team lead: <!-- @github-handle -->
-
-
+- Team lead: @Mandark-droid
 - Branch of the public fork that holds the final code: inkling-sre
 
 ## What changed and why
