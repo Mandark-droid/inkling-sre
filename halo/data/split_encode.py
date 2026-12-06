@@ -5,12 +5,14 @@ A fast tokenizer's regex pre-tokenizer slows per character as a text grows: on c
 encoding them in pieces of about a thousand runs about 1.3x faster with the same ids. The pieces are cut only after a
 line break that a letter or digit follows, and only for a tokenizer whose pre-tokenizer is one of
 :data:`SPLIT_SAFE_PATTERNS` (split, each piece kept) followed by a byte-level mapping without its own regex, with no
-normalizer and no added token that strips the whitespace around it or holds a line break. For those patterns no
-alternative can match across such a position: each alternative that can match a line break ends at the break or
-continues only with line breaks, slashes or whitespace, none begins with a line break followed by a letter or digit,
-the one lookahead (``\\s+(?!\\S)``) is never reached at a break (``\\s*[\\r\\n]+`` matches first), and nothing looks
-behind. Every piece therefore splits exactly as the whole text does around it, and the byte-level mapping and the model
-work within a piece.
+normalizer or only NFC, and no added token that strips the whitespace around it or holds a line break. For those
+patterns no alternative can match across such a position: each alternative that can match a line break ends at the
+break or continues only with line breaks, slashes or whitespace, none begins with a line break followed by a letter or
+digit, the one lookahead (``\\s+(?!\\S)``) is never reached at a break (``\\s*[\\r\\n]+`` matches first), and nothing
+looks behind. Every piece therefore splits exactly as the whole text does around it, and the byte-level mapping and the
+model work within a piece. NFC does not act across such a position either: a line break is a starter that composes
+with nothing, and the canonical decomposition of every letter or digit begins with a starter, so composition and
+reordering stop at the break.
 """
 
 import json
@@ -18,7 +20,8 @@ import unicodedata
 import weakref
 from typing import Any
 
-# The o200k-style pattern (Inkling-2) and the cl100k-style pattern (Llama-3), as tokenizer.json stores them.
+# The o200k-style pattern (Inkling-2), the cl100k-style pattern (Llama-3) and its single-digit variant (Qwen2, Qwen3),
+# as tokenizer.json stores them.
 SPLIT_SAFE_PATTERNS = frozenset(
     {
         "[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+(?i:'s|'t|'re|'ve|'m"
@@ -26,8 +29,11 @@ SPLIT_SAFE_PATTERNS = frozenset(
         "'re|'ve|'m|'ll|'d)?|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
         "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+"
         "|\\s+(?!\\S)|\\s+",
+        "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+"
+        "|\\s+(?!\\S)|\\s+",
     }
 )
+SPLIT_SAFE_NORMALIZERS = (None, {"type": "NFC"})
 
 # Texts up to this many characters are encoded whole; longer ones in pieces of about this size.
 PIECE_CHARS = 1024
@@ -36,7 +42,10 @@ _split_safe_cache: "weakref.WeakKeyDictionary[Any, bool]" = weakref.WeakKeyDicti
 
 
 def _pre_tokenizer_is_split_safe(backend) -> bool:
-    if backend.normalizer is not None or backend.pre_tokenizer is None:
+    if backend.pre_tokenizer is None:
+        return False
+    normalizer = None if backend.normalizer is None else json.loads(backend.normalizer.__getstate__())
+    if normalizer not in SPLIT_SAFE_NORMALIZERS:
         return False
     state = json.loads(backend.pre_tokenizer.__getstate__())
     if state.get("type") != "Sequence" or len(state.get("pretokenizers", [])) != 2:
