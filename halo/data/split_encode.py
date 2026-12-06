@@ -120,13 +120,7 @@ def encode_texts(tokenizer, texts: list[str], *, add_special_tokens: bool, **tok
     if not piecewise:
         encoded = tokenizer(texts, add_special_tokens=add_special_tokens, **tokenizer_kwargs)
         return {key: list(values) for key, values in encoded.items()}
-    pieces, owners = [], []
-    for row, text in enumerate(texts):
-        start = 0
-        for cut in (*split_points(text, PIECE_CHARS), len(text)):
-            pieces.append(text[start:cut])
-            owners.append(row)
-            start = cut
+    pieces, owners = _pieces(texts)
     encoded = tokenizer(pieces, add_special_tokens=False, **tokenizer_kwargs)
     out: dict[str, list] = {key: [[] for _ in texts] for key in encoded}
     for key, values in encoded.items():
@@ -134,3 +128,49 @@ def encode_texts(tokenizer, texts: list[str], *, add_special_tokens: bool, **tok
         for row, value in zip(owners, values, strict=True):
             rows[row].extend(value)
     return out
+
+
+def _pieces(texts: list[str]) -> tuple[list[str], list[int]]:
+    """Every text cut at its :func:`split_points`, and the row each piece belongs to."""
+    pieces, owners = [], []
+    for row, text in enumerate(texts):
+        start = 0
+        for cut in (*split_points(text, PIECE_CHARS), len(text)):
+            pieces.append(text[start:cut])
+            owners.append(row)
+            start = cut
+    return pieces, owners
+
+
+def _direct_backend(tokenizer, add_special_tokens: bool, tokenizer_kwargs: dict):
+    """The fast tokenizer's Rust backend when ``tokenizer(texts, ...)`` would only pass the texts to its
+    ``encode_batch`` (no special tokens, no truncation or padding asked for or configured, special tokens not split),
+    else None."""
+    backend = getattr(tokenizer, "backend_tokenizer", None)
+    if (
+        backend is None
+        or add_special_tokens
+        or tokenizer_kwargs.get("truncation")
+        or tokenizer_kwargs.get("padding")
+        or not set(tokenizer_kwargs) <= {"truncation", "padding"}
+        or backend.truncation is not None
+        or backend.padding is not None
+        or getattr(tokenizer, "split_special_tokens", False)
+    ):
+        return None
+    return backend
+
+
+def encode_ids(tokenizer, texts: list[str], *, add_special_tokens: bool, **tokenizer_kwargs) -> list[list[int]]:
+    """``encode_texts(...)["input_ids"]`` without building the keys it is not asked for: read from the backend's
+    encodings when :func:`_direct_backend` allows, long texts in pieces as :func:`encode_texts` cuts them."""
+    backend = _direct_backend(tokenizer, add_special_tokens, tokenizer_kwargs)
+    if backend is None:
+        return encode_texts(tokenizer, texts, add_special_tokens=add_special_tokens, **tokenizer_kwargs)["input_ids"]
+    if not (any(len(text) > 2 * PIECE_CHARS for text in texts) and is_split_safe(tokenizer)):
+        return [encoding.ids for encoding in backend.encode_batch(texts, add_special_tokens=False)]
+    pieces, owners = _pieces(texts)
+    ids: list[list[int]] = [[] for _ in texts]
+    for row, encoding in zip(owners, backend.encode_batch(pieces, add_special_tokens=False), strict=True):
+        ids[row].extend(encoding.ids)
+    return ids
