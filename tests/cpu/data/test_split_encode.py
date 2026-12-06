@@ -7,7 +7,7 @@ from tokenizers import AddedToken, Regex, Tokenizer, decoders, models, normalize
 from transformers import PreTrainedTokenizerFast
 
 from halo.data import split_encode
-from halo.data.split_encode import SPLIT_SAFE_PATTERNS, encode_texts, is_split_safe, split_points
+from halo.data.split_encode import SPLIT_SAFE_PATTERNS, encode_ids, encode_texts, is_split_safe, split_points
 from tests.common.models import QWEN3_4B_INSTRUCT
 from tests.common.tokenizers import load_cached_tokenizer
 
@@ -107,6 +107,56 @@ def test_qwen3_tokenizer_piecewise_ids_match_whole_text_ids(monkeypatch):
     whole = tok(texts, add_special_tokens=False, truncation=False)
     pieces = encode_texts(tok, texts, add_special_tokens=False, truncation=False)
     assert pieces["input_ids"] == whole["input_ids"]
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+def test_encode_ids_matches_the_tokenizer_call(tokenizer, seed, monkeypatch):
+    monkeypatch.setattr(split_encode, "PIECE_CHARS", 12)
+    long_texts = ["".join(_corpus(seed, n=3, size=900))] + _corpus(seed + 10, n=6, size=300) + ["", "short"]
+    short_texts = _corpus(seed + 20, n=5, size=8) + [""]
+    for texts in (long_texts, short_texts):
+        whole = tokenizer(texts, add_special_tokens=False, truncation=False)["input_ids"]
+        assert encode_ids(tokenizer, texts, add_special_tokens=False, truncation=False) == whole
+
+
+def test_qwen3_encode_ids_matches_the_tokenizer_call(monkeypatch):
+    tok = load_cached_tokenizer(QWEN3_4B_INSTRUCT)
+    monkeypatch.setattr(split_encode, "PIECE_CHARS", 16)
+    rng = random.Random(11)
+    words = ALPHABET + ["<think>", "</think>", "<tool_call>", "<|im_end|>", "1234567", "Ünïcödé", "naïve", "ﬁ"]
+    texts = ["".join(rng.choice(words) for _ in range(size)) for size in (0, 40, 400, 3000)]
+    assert encode_ids(tok, texts, add_special_tokens=False, truncation=False) == tok(
+        texts, add_special_tokens=False, truncation=False
+    )["input_ids"]
+
+
+def test_encode_ids_defers_to_the_tokenizer_when_it_would_add_or_cut():
+    """Special tokens added, truncation asked for or configured on the backend, padding configured, or special
+    tokens split: each goes through the tokenizer call, which applies it."""
+    tok = load_cached_tokenizer(QWEN3_4B_INSTRUCT)
+    texts = ["hello <|im_end|> world " * 50, "x"]
+    assert split_encode._direct_backend(tok, False, {"truncation": False}) is not None
+    assert split_encode._direct_backend(tok, True, {}) is None
+    assert split_encode._direct_backend(tok, False, {"truncation": True, "max_length": 8}) is None
+    assert encode_ids(tok, texts, add_special_tokens=False, truncation=True, max_length=8) == tok(
+        texts, add_special_tokens=False, truncation=True, max_length=8
+    )["input_ids"]
+    tok.backend_tokenizer.enable_truncation(8)
+    try:
+        assert split_encode._direct_backend(tok, False, {}) is None
+    finally:
+        tok.backend_tokenizer.no_truncation()
+    tok.backend_tokenizer.enable_padding(length=64)
+    try:
+        assert split_encode._direct_backend(tok, False, {}) is None
+    finally:
+        tok.backend_tokenizer.no_padding()
+    tok.split_special_tokens = True
+    try:
+        assert split_encode._direct_backend(tok, False, {}) is None
+        assert encode_ids(tok, texts, add_special_tokens=False) == tok(texts, add_special_tokens=False)["input_ids"]
+    finally:
+        tok.split_special_tokens = False
 
 
 def test_a_whitespace_stripping_added_token_encodes_whole_texts():
