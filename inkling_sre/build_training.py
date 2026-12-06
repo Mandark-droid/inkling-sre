@@ -194,6 +194,14 @@ def build_grpo(items: list[dict], samples: list[dict], keep_flat: bool, reward: 
             raise ValueError(f"sample {s['item_id']}/{s['sample']} has no raw turn: sample the policy with --raw")
         if not s["turn_ok"] or s.get("finish_reason") not in (None, "stop"):
             continue
+        if s.get("guide"):
+            # a turn sampled with a guide in the prompt trains on the plain prompt: references to the guide go, and a
+            # turn that still names it is dropped (selfdistill.py's rules)
+            from inkling_sre.selfdistill import GUIDE_WORDS, scrub_refs
+            s = {**s, "reasoning": scrub_refs(s.get("reasoning") or "").strip()}
+            if not s["reasoning"] or GUIDE_WORDS.search(s["reasoning"] + "\n" + s["completion"]):
+                drops["guided turn names the guide"] += 1
+                continue
         if s["item_id"] in by_id and by_id[s["item_id"]]["split"] == "train":
             groups.setdefault(s["item_id"], []).append(s)
     rows = []

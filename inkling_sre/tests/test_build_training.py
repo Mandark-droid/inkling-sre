@@ -229,3 +229,17 @@ def test_grpo_v2_white_circle_term_splits_an_all_correct_group_and_needs_every_v
     assert drops["strict sample without a White Circle verdict"] == 1
     with pytest.raises(ValueError):
         build_grpo([item], samples, keep_flat=False, reward="score", wc=wc, wc_policies=pols)
+
+
+def test_grpo_guided_turns_join_the_plain_group_scrubbed_or_dropped():
+    from collections import Counter
+    g = lambda i, score, thinking: {**policy("b", i, score, thinking=thinking), "guide": "g.txt"}
+    samples = [policy("b", 0, 0.5), policy("b", 1, 0.5),
+               g(10, 1.0, "Field notes: disk I/O rises while memory stays flat. So disk."),
+               g(11, 1.0, "The guide says disk.")]
+    drops = Counter()
+    rows = build_grpo(ITEMS, samples, keep_flat=False, drops=drops)
+    assert rows[0]["rewards"] == [0.5, 0.5, 1.0]
+    assert rows[0]["completions"][2][0]["reasoning_content"] == "Disk I/O rises while memory stays flat. So disk."
+    assert rows[0]["prompt"] == [{"role": "user", "content": "PB"}]
+    assert drops["guided turn names the guide"] == 1
