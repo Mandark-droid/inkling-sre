@@ -218,6 +218,19 @@ def test_split_turn_refuses_what_the_template_would_not_write():
     assert split_turn("THINK ANSWER") is None  # special tokens stripped by the server
 
 
+def test_split_turn_chatml():
+    from inkling_sre.answer import split_turn
+
+    assert split_turn("A\nB<|im_end|>", chatml=True) == ("", "A\nB")  # thinking off
+    assert split_turn("A\nB", chatml=True) == ("", "A\nB")  # stop token dropped by the server
+    assert split_turn("T\n</think>\n\nC<|im_end|>", chatml=True) == ("T", "C")  # thinking on
+    assert split_turn("A<|im_end|>") is None  # without chatml it is not an Inkling turn
+    assert split_turn("C\n<|im_end|>", chatml=True) is None  # the template trims C: would not render back
+    assert split_turn("T</think>\n\nC", chatml=True) is None
+    assert split_turn("\n</think>\n\nC", chatml=True) is None  # empty thinking
+    assert split_turn("A<|im_end|><|im_start|>user", chatml=True) is None
+
+
 def test_cloudopsbench_scored_like_rcaeval():
     item = {"benchmark": "cloudopsbench", "gold": [{"component": "node/worker-01", "reason": "containerd_unavailable"}]}
     assert score(item, block("node/worker-01", "containerd_unavailable"))["score"] == 1.0

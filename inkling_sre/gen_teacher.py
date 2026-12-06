@@ -150,11 +150,12 @@ def completions_body(model: str, prompt_ids: list[int], temperature: float, max_
             "max_tokens": max_tokens, "seed": seed, "skip_special_tokens": False}
 
 
-def parse_completions(data: dict) -> dict:
-    """The sampler's row fields from a /v1/completions response (whole turn, split by answer.split_turn)."""
+def parse_completions(data: dict, chatml: bool = False) -> dict:
+    """The sampler's row fields from a /v1/completions response (whole turn, split by answer.split_turn; `chatml`
+    when the policy's template is ChatML)."""
     choice = data["choices"][0]
     raw = choice["text"]
-    turn = split_turn(raw)
+    turn = split_turn(raw, chatml)
     reasoning, content = turn if turn else ("", final_content(raw))
     return {"content": content, "reasoning": reasoning, "raw": raw, "turn_ok": turn is not None,
             "finish_reason": choice.get("finish_reason"), "usage": data.get("usage", {})}
@@ -175,6 +176,7 @@ def make_completions_client(base_url: str, model: str, tokenizer_id: str, temper
     from transformers import AutoTokenizer
 
     tok = AutoTokenizer.from_pretrained(tokenizer_id)
+    chatml = "<|im_start|>" in (tok.chat_template or "")
     url = base_url.rstrip("/") + "/completions"
 
     def call(prompt: str, seed: int) -> dict:
@@ -187,7 +189,7 @@ def make_completions_client(base_url: str, model: str, tokenizer_id: str, temper
         for attempt in range(5):
             try:
                 with urlrequest.urlopen(req, timeout=900) as resp:
-                    return parse_completions(json.loads(resp.read()))
+                    return parse_completions(json.loads(resp.read()), chatml)
             except Exception as e:
                 if attempt == 4:
                     return {"error": f"{type(e).__name__}: {e}"}
