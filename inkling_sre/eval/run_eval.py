@@ -90,7 +90,7 @@ def openai_generator(base_url: str, model: str, seed: int, params: dict, workers
             "top_p": params["top_p"],
             "max_tokens": params["max_new_tokens"],
             "seed": seed,
-            "chat_template_kwargs": {"reasoning_effort": params["reasoning_effort"]},
+            "chat_template_kwargs": params.get("chat_template_kwargs") or {"reasoning_effort": params["reasoning_effort"]},
         }
         req = urlrequest.Request(base_url.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
@@ -211,6 +211,8 @@ def main(argv: list[str] | None = None) -> dict:
     ap.add_argument("--batch_size", type=int, default=8, help="transformers backend: most prompts per batch")
     ap.add_argument("--max_prefill", type=float, default=2e8,
                     help="transformers backend: cap on prompts x longest prompt^2 (tokens) per batch, against OOM")
+    ap.add_argument("--chat_template_kwargs", type=json.loads,
+                    help="openai backend: JSON for the server's chat template in place of {\"reasoning_effort\": ...}, e.g. '{\"enable_thinking\": true}' for templates with that switch")
     ap.add_argument("--rescore", help="saved results JSON: re-apply the current scorer to its completions, no generation")
     for k, v in DEFAULTS.items():
         ap.add_argument(f"--{k}", type=type(v), default=v)
@@ -224,6 +226,8 @@ def main(argv: list[str] | None = None) -> dict:
             raise SystemExit(f"{len(keep) - len(items)} ids in {args.ids} are not in the eval data")
     items = items[: args.limit]
     params = {k: getattr(args, k) for k in DEFAULTS}
+    if args.chat_template_kwargs is not None:
+        params["chat_template_kwargs"] = args.chat_template_kwargs
     if args.rescore:
         saved = json.loads(Path(args.rescore).read_text(encoding="utf-8"))
         report, rows = rescore(items, saved["rows"])
