@@ -38,19 +38,56 @@ from halo.trainers.grpo.offline.offline_rules import reject_unsupported_referenc
 from halo.trainers.grpo.offline.trainer import OfflineGRPOTrainer
 
 
-def render_offline_grpo_row(row, tokenizer, tools_field: str | None, reasoning_effort_field: str | None):
+def render_offline_grpo_row(
+    row,
+    tokenizer,
+    tools_field: str | None,
+    reasoning_effort_field: str | None,
+    completion_after_generation_prompt: bool = False,
+):
     reject_image_content(row["prompt"], "offline GRPO field 'prompt'")
     for completion in row["completions"]:
         reject_image_content(completion, "offline GRPO field 'completions'")
     template_kwargs = chat_template_kwargs(
         row, interleaved_thinking=False, tools_field=tools_field, reasoning_effort_field=reasoning_effort_field
     )
+    prompt_messages = row["prompt"]
     row["prompt"], row["completions"] = render_prompt_completions(
         partial(render_chat_template, tokenizer, **template_kwargs),
-        row["prompt"],
+        prompt_messages,
         [("completions", completion) for completion in row["completions"]],
     )
+    if completion_after_generation_prompt:
+        row["prompt"], row["completions"] = split_after_generation_prompt(
+            render_chat_template(tokenizer, prompt_messages, add_generation_prompt=True, **template_kwargs),
+            row["prompt"],
+            row["completions"],
+            getattr(tokenizer, "eos_token", None),
+        )
     return row
+
+
+def split_after_generation_prompt(
+    generation_prompt: str, prompt: str, completions: list[str], eos_token: str | None
+) -> tuple[str, list[str]]:
+    """Each ``prompt + completion`` re-split after ``generation_prompt`` (the prompt as a sampler sends it), and cut
+    after its final ``eos_token`` when only whitespace follows (the template's separator before a next turn), so a
+    completion is exactly the text the policy sampled plus its EOS. Raises when a full render does not start with
+    the generation prompt: the template renders that completion differently from how it was sampled."""
+    out = []
+    for completion in completions:
+        full = prompt + completion
+        if not full.startswith(generation_prompt):
+            raise ValueError(
+                "completion_after_generation_prompt: template(prompt + completion) does not start with the generation "
+                f"prompt, so the completion was not sampled after it. generation prompt tail: {generation_prompt[-80:]!r}"
+                f" / full text there: {full[len(generation_prompt) - 80 : len(generation_prompt)]!r}"
+            )
+        text = full[len(generation_prompt) :]
+        if eos_token and text.rstrip().endswith(eos_token):
+            text = text.rstrip()
+        out.append(text)
+    return generation_prompt, out
 
 
 def _load_kl_reference(
@@ -153,7 +190,12 @@ def main():
 
     ds_processed = coordinated_map(
         ds,
-        partial(render_offline_grpo_row, tokenizer=tokenizer, **template_column_kwargs(args)),
+        partial(
+            render_offline_grpo_row,
+            tokenizer=tokenizer,
+            completion_after_generation_prompt=args.completion_after_generation_prompt,
+            **template_column_kwargs(args),
+        ),
         desc="Applying chat templates",
         **map_kwargs,
     )

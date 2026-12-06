@@ -17,6 +17,17 @@ from halo.configs.script_arguments import (
 class OfflineGRPOScriptArguments(GenerationEvalArguments, CommonScriptArguments):
     PROJECT_NAME: ClassVar[str] = "offline-grpo-tuning"
 
+    completion_after_generation_prompt: bool = field(
+        default=False,
+        metadata={
+            "help": "Split each completion off the prompt rendered WITH the generation prompt, as a sampler sends it, "
+            "and drop the template's text after the completion's final EOS: the completion is then the sampled "
+            "tokens alone. Off: it also carries the assistant header and any generation-prompt text (Qwen3.5 "
+            "thinking off: an empty think block), tokens the policy never sampled, whose advantages do not cancel "
+            "within an optimizer step that mixes groups."
+        },
+    )
+
 
 @dataclass
 class OfflineGRPOConfig(

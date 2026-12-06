@@ -222,3 +222,45 @@ def test_generative_row_null_prompt_cap_is_no_cap():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+class GenerationPromptTokenizer(StrictTemplateTokenizer):
+    """ChatML-like: turns end with an EOS and a separator; the generation prompt opens the assistant turn and an empty
+    think block, which an assistant message in history also renders (Qwen3.5 with thinking off)."""
+
+    eos_token = "<|end|>"
+
+    def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=False, **kwargs):
+        if not messages or messages[0]["role"] not in ("system", "user"):
+            raise ValueError("Conversation must start with a system or user turn (strict template)")
+        text = ""
+        for m in messages:
+            head = "<think></think>" if m["role"] == "assistant" else ""
+            text += f"<|{m['role']}|>{head}{m['content']}<|end|>\n"
+        return text + ("<|assistant|><think></think>" if add_generation_prompt else "")
+
+
+def test_offline_grpo_render_after_the_generation_prompt():
+    """With the flag the prompt is what a sampler sends and each completion is the sampled text plus its EOS; without
+    it the completion keeps the header and the trailing separator (the upstream split)."""
+    row = {**ROW, "completions": [list(c) for c in ROW["completions"]]}
+    plain = offline_script.render_offline_grpo_row(dict(row), GenerationPromptTokenizer(), None, None)
+    assert plain["completions"] == ["<|assistant|><think></think>4<|end|>\n", "<|assistant|><think></think>five<|end|>\n"]
+    row = {**ROW, "completions": [list(c) for c in ROW["completions"]]}
+    out = offline_script.render_offline_grpo_row(row, GenerationPromptTokenizer(), None, None, True)
+    assert out["prompt"] == "<|user|>What is 2+2?<|end|>\n<|assistant|><think></think>"
+    assert out["completions"] == ["4<|end|>", "five<|end|>"]
+    assert out["prompt"] + out["completions"][0] + "\n" == plain["prompt"] + plain["completions"][0]
+
+
+def test_offline_grpo_render_after_the_generation_prompt_refuses_a_mismatch():
+    """A completion the template renders differently from its sampled form (here: no think block) is refused."""
+
+    class NoThinkInHistory(GenerationPromptTokenizer):
+        def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=False, **kwargs):
+            text = "".join(f"<|{m['role']}|>{m['content']}<|end|>\n" for m in messages)
+            return text + ("<|assistant|><think></think>" if add_generation_prompt else "")
+
+    row = {**ROW, "completions": [list(c) for c in ROW["completions"]]}
+    with pytest.raises(ValueError, match="does not start with the generation prompt"):
+        offline_script.render_offline_grpo_row(row, NoThinkInHistory(), None, None, True)
