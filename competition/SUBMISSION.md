@@ -16,11 +16,13 @@ update this file in the same commit as the manifest, and state no number here th
 ## What changed and why
 
 Halo's data preparation tokenized one document per tokenizer call, and a fast tokenizer's regex pre-tokenizer slows
-per character as a text grows. Five small changes under `halo/data` remove that cost without changing any output:
+per character as a text grows. Six small changes under `halo/data` remove that cost without changing any output:
 raw-text and chat rows are tokenized one batch per call (`pipeline/text_rows.py`, `preprocessed/tokenization.py`,
 `chat_render.py`); long texts are encoded in pieces cut only after a line break that a letter or digit follows, for
 tokenizers whose pre-tokenizer provably splits there anyway, now including Qwen2/Qwen3's single-digit pattern and NFC
-normalizer (`split_encode.py`); labels are built in the tokenize map and rejected rows dropped with an Arrow mask
+normalizer (`split_encode.py`); text rows read their token ids straight from the fast tokenizer's backend when the
+tokenizer call would add nothing to them, so no attention masks or per-key lists are built (`split_encode.py`,
+`pipeline/text_rows.py`); labels are built in the tokenize map and rejected rows dropped with an Arrow mask
 (`pipeline/rejected_rows.py`); map callables are inherited by forked workers instead of pickled per shard
 (`pipeline/coordinated_map.py`); and a large local JSON Lines file loads in parallel shards (`sources/jsonl_shards.py`).
 Every output batch is byte-identical to the base commit's.
@@ -28,17 +30,17 @@ Every output batch is byte-identical to the base commit's.
 ## Result
 
 On the reference row `qwen3-4b-tokenization-cpu16` (FineWeb-Edu `sample-10BT`, 16 map workers on 16 pinned CPUs, a
-cold run of the whole pinned sample per launch, 3 interleaved repeats per side, no seed): 2,994,666.4 text-tokens/s on
-the base commit, 4,506,865.4 with this change, 1.505x. Checks passed on every repeat: inputs, batch_digests,
+cold run of the whole pinned sample per launch, 3 interleaved repeats per side, no seed): 3,080,235.5 text-tokens/s on
+the base commit, 4,759,167.4 with this change, 1.545x. Checks passed on every repeat: inputs, batch_digests,
 cold_launches, whole_launch. Measured CPU only on a 32-vCPU machine (GCP n2d-standard-32).
 
 | Point | Base (text-tokens/s) | This change | Speedup |
 |---|---|---|---|
-| whole sample | 2,994,666.4 | 4,506,865.4 | 1.505x |
+| whole sample | 3,080,235.5 | 4,759,167.4 | 1.545x |
 
-The same branch on the data-processing row `qwen3-4b-data-processing-cpu16`, same machine and run: 2,600.6 to 3,876.4
-rows/s, 1.491x, every check passed (the second artifact). The data-pipeline tests (`tests/cpu/data`) pass on the head:
-1,766 passed, 301 skipped.
+The same branch on the data-processing row `qwen3-4b-data-processing-cpu16`, same machine and run: 2,645.4 to 3,997.8
+rows/s, 1.511x, every check passed (the second artifact). The data-pipeline tests (`tests/cpu/data`) pass on the head:
+1,778 passed, 303 skipped.
 
 ## How to reproduce
 
