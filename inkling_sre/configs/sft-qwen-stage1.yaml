@@ -1,0 +1,35 @@
+# Stage 1 of 2: rejection-sampling SFT. Full fine-tune of Qwen3.5-0.8B on the base model's own correct answers
+# (build_training.py sft --no_thinking --per_item 2: 301 rows over 205 train incidents, none in dev or eval).
+# Thinking off, as the eval runs: the loss covers the answer after the template's closed think block.
+# Launch both stages from the repo root: bash inkling_sre/launch/qwen_rca.sh
+
+model_name_or_path: Qwen/Qwen3.5-0.8B
+text_only_model: true
+attn_implementation: sdpa
+dataset:
+- kshitijthakkar/qwen3.5-0.8b-halo-sre:stage1
+conversation_field: messages
+train_on_completions_only: true
+assistant_message_template: "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+test_size: 0.05
+dataset_num_proc: 1
+
+packing: false  # sdpa does not keep packed documents apart
+max_length: 8192
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 8
+gradient_checkpointing: true
+
+learning_rate: 1.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 3
+num_train_epochs: 3.0
+seed: 0
+bf16: true
+
+output_dir: outputs/qwen-stage1
+save_strategy: epoch
+save_only_model: true
+eval_strategy: epoch
+logging_steps: 1
