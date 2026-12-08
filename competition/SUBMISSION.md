@@ -63,7 +63,7 @@ Most of the gain is on GenAI-ops in-distribution families; the held-out family a
 has no OpenRCA training rows. RCAEval and OpenRCA together go from 0.289 to 0.293. On RCAEval, memory and delay faults
 were learned on training incidents, but the gain did not carry over; disk and packet-loss faults did not move. Offline
 GRPO with White Circle grading was also run and did not pass its pre-set gate. The measured numbers come from vLLM; the
-eval command runs the transformers backend, on which one seed of the base model read 0.462 (vLLM 0.463) and the adapter
+eval command runs the transformers backend, on which three seeds of the base model averaged 0.462 (vLLM 0.463) and the adapter
 has not been scored.
 
 ## Acknowledgment
