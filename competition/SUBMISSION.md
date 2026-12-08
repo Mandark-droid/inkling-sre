@@ -45,9 +45,12 @@ reasoning effort low, temperature 0.6, top_p 0.95, up to 4,096 new tokens. Train
 python scripts/training/sft.py inkling_sre/configs/sft-mini-lora-v81.yaml --report_to=none
 ```
 
-One H200, about 40 minutes. The rows are `sft_selfdistill` in the dataset (copy them to
-`data/inkling-sre/sft_v81.jsonl`). Score a model with
+One H200, about 40 minutes; the config reads the `sft_selfdistill` rows from the Hub. Score a model with
 `bash inkling_sre/eval/run_eval.sh thinkingmachines/Inkling-2-Mini <seed> kshitijthakkar/inkling-halo-sre`.
+The numbers above were measured on vLLM; the steps are in `inkling_sre/README.md`, "Scoring on vLLM".
+
+The branch also changes Halo itself: faster data preparation with the same token ids (the optimization entries of
+this fork) and an opt-in offline GRPO flag, `completion_after_generation_prompt`.
 
 ## What it builds on
 
@@ -56,14 +59,15 @@ for incidents; Halo for training.
 
 ## Limits
 
-Most of the gain is on GenAI-ops in-distribution families; the held-out family and OpenRCA gain less. RCAEval does not
-improve on eval: memory and delay faults were learned on training incidents at the cost of cases the model already had,
-and the gain did not carry over; disk and packet-loss faults did not move. Offline GRPO with White Circle grading was
-also run and did not pass its pre-set gate. The measured numbers come from vLLM; the eval command runs the transformers
-backend, which reads a few points lower for both models.
+Most of the gain is on GenAI-ops in-distribution families; the held-out family and OpenRCA gain less, and the adapter
+has no OpenRCA training rows. RCAEval and OpenRCA together go from 0.289 to 0.293. On RCAEval, memory and delay faults
+were learned on training incidents, but the gain did not carry over; disk and packet-loss faults did not move. Offline
+GRPO with White Circle grading was also run and did not pass its pre-set gate. The measured numbers come from vLLM; the
+eval command runs the transformers backend, on which one seed of the base model read 0.462 (vLLM 0.463) and the adapter
+has not been scored.
 
 ## Acknowledgment
 
 <!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
 
-- Rules read and accepted by: <!-- @github-handle, YYYY-MM-DD -->
+- Rules read and accepted by: @Mandark-droid, 2026-12-08

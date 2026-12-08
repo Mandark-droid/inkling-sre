@@ -93,7 +93,7 @@ def build_sft(items: list[dict], samples: list[dict], itbench: list[dict], per_i
     """select="first": per item the first strict answers in a teacher order fixed per item. select="shortest" (D8):
     the answer with the fewest student tokens (thinking + answer); a second one only on items the teachers solve less
     than `second_below` of the time and only if it is at most `second_ratio` times as long. quality_vocab applies the
-    D3/D4 checks (inkling_sre/quality.py); every drop reason is counted in `drops`."""
+    answer and grounding checks (inkling_sre/quality.py); every drop reason is counted in `drops`."""
     by_id = {it["id"]: it for it in items}
     drops = drops if drops is not None else Counter()
     rates = teacher_pass_rates(samples)
@@ -356,7 +356,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--tokenizer", default="thinkingmachines/Inkling-2-Mini", help="counts --max_completion_tokens")
     ap.add_argument("--select", choices=("first", "shortest"), default="first",
                     help="per item: first strict answers, or the shortest (D8, needs --max_completion_tokens)")
-    ap.add_argument("--quality", action="store_true", help="drop answers failing the D3/D4 checks (quality.py)")
+    ap.add_argument("--quality", action="store_true", help="drop answers failing the answer or grounding checks (quality.py)")
     ap.add_argument("--second_below", type=float, default=0.5,
                     help="--select shortest keeps a second answer on items the teachers solve less often than this")
     ap.add_argument("--second_ratio", type=float, default=1.3,

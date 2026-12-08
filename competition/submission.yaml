@@ -34,7 +34,7 @@ partner_tracks: ["white-circle"]
 title: "Self-distilled Inkling-2-Mini for incident root-cause analysis: +3.5 points on 410 held-out incidents"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: "An RL-ready environment for root-cause analysis of microservice and GenAI-application incidents (RCAEval, OpenRCA and a synthetic GenAI-ops benchmark; compact telemetry digests, exact scoring with no judge), and a LoRA adapter for Inkling-2-Mini trained with Halo by self-distillation: the base model answers training incidents with a short fault-signature guide in its prompt, its own correct answers are kept, and it is trained on them without the guide. Training on its own text keeps its style and length; an earlier SFT on other models' answers lost to the base model. On 410 held-out eval items, 3 seeds, strict accuracy rises from 0.463 to 0.498 (95% CI of the difference +1.2 to +5.9 points), mostly on GenAI-ops."
+description: "An RL-ready environment for root-cause analysis of microservice and GenAI-application incidents (RCAEval, OpenRCA and a synthetic GenAI-ops benchmark; compact telemetry digests, exact scoring with no judge), and a LoRA adapter for Inkling-2-Mini trained with Halo by self-distillation: the base model answers training incidents with a short fault-signature guide in its prompt, its own correct answers are kept, and it is trained on them without the guide. Training on its own text keeps its style and length; an earlier SFT on other models' answers lost to the base model. On 410 held-out eval items, 3 seeds, strict accuracy rises from 0.463 to 0.498 (95% CI of the difference +1.2 to +5.9 points), almost all on GenAI-ops: RCAEval and OpenRCA together go from 0.289 to 0.293."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -116,7 +116,7 @@ finetune:
   command: "python scripts/training/sft.py inkling_sre/configs/sft-mini-lora-v81.yaml --report_to=none"           # the training command you ran. Its seed goes in result.seed.
   dataset: "https://huggingface.co/datasets/kshitijthakkar/inkling-halo-sre"           # where your FULL training dataset is, on HuggingFace
   dataset_code: "inkling_sre/selfdistill.py"      # path of the code that generated it
-  generated_with: ["vllm: thinkingmachines/Inkling-2-Mini"]    # models that generated the data, each as "<service>: <model>"
+  generated_with: ["vllm: thinkingmachines/Inkling-2-Mini", "sglang: thinkingmachines/Inkling-2-Mini"]    # models that generated the data, each as "<service>: <model>"
   eval_command: "bash inkling_sre/eval/run_eval.sh thinkingmachines/Inkling-2-Mini 0 kshitijthakkar/inkling-halo-sre"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
   eval_data: "https://huggingface.co/datasets/kshitijthakkar/inkling-halo-sre"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
@@ -168,7 +168,7 @@ agents:
 - {name: "Claude Code", model: "claude-opus-5-5"}          # coding agents used: - {name: "Claude Code", model: "..."}
 - {name: "Claude Code", model: "claude-sonnet-5-5"}
 notes: "Offline GRPO with White Circle grading was also run and did not pass its pre-set gate; the writeup reports it."  # free form: anything else the judges should know
-limitations: "Most of the gain is on GenAI-ops in-distribution families; the held-out family and OpenRCA gain less. RCAEval does not improve on eval: memory and delay faults were learned on training incidents at the cost of cases the model already had, and the gain did not carry over; disk and packet-loss faults did not move. Numbers are measured with vLLM; the eval command uses the transformers backend, which reads a few points lower for both models."  # free form: where it does not help, what it costs, what you did not test
+limitations: "Most of the gain is on GenAI-ops in-distribution families; the held-out family and OpenRCA gain less, and the adapter has no OpenRCA training rows. RCAEval does not improve on eval: memory and delay faults were learned on training incidents, but the gain did not carry over; disk and packet-loss faults did not move. Numbers are measured with vLLM; the eval command uses the transformers backend, on which one seed of the base model read 0.462 (vLLM 0.463) and the adapter has not been scored."  # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.

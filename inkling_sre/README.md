@@ -1,7 +1,7 @@
 # inkling-sre
 
 An RL environment for root-cause analysis of microservice incidents, built on Halo, used to post-train
-Inkling-2-Mini (Halo Competition, track `ft-inkling`). Work in progress.
+Inkling-2-Mini (Halo Competition, track `ft-inkling`).
 
 ## Task
 
@@ -64,6 +64,10 @@ template's default effort the model reasons past any practical budget.
 
 ## Training (one H200)
 
+The submitted adapter is trained by `configs/sft-mini-lora-v81.yaml` on the self-distillation rows
+(`selfdistill.py`): the model's own correct turns, sampled with a fault-signature guide in the prompt and trained
+without it. The steps below are the earlier route (teacher SFT, then offline GRPO), which did not pass its gate.
+
 1. **SFT** (`configs/sft-mini-lora.yaml`): LoRA r16 on attention, after Halo's verified Mini single-card example.
    Data: strict teacher answers (`gen_teacher.py`, `build_training.py sft`) + filtered ITBench rows.
 2. **Offline GRPO** (`configs/offline-grpo-mini-lora.yaml`): Halo refuses adapter sync for Mini, so environmental
@@ -72,6 +76,17 @@ template's default effort the model reasons past any practical budget.
    the groups (`build_training.py grpo`).
 
 Launchers: `launch/modal_app.py` (Modal) and `launch/hf_jobs.py` (Hugging Face Jobs), same steps.
+
+## Scoring on vLLM
+
+The reported numbers come from one vLLM server holding the base model and the adapter (`vllm/vllm-openai:nightly`,
+which has the Inkling 2 model), seeds 0, 1 and 2 for each:
+
+```bash
+python -m inkling_sre.export_vllm_adapter --adapters <adapter dir> --out <lora dir>
+vllm serve thinkingmachines/Inkling-2-Mini --served-model-name policy --trust-remote-code \n  --enable-lora --lora-modules adapter=<lora dir> --max-lora-rank 16 --lora-target-modules qkvr wo_ud \n  --max-model-len 12288 --limit-mm-per-prompt '{"image":0}' --reasoning-parser inkling --seed 0
+python -m inkling_sre.eval.run_eval --data inkling_sre/data/eval --backend openai \n  --base_url http://127.0.0.1:8000/v1 --model policy --seed 0 --out base_s0.json    # then --model adapter
+```
 
 ## Publishing
 

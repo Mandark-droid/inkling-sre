@@ -1,14 +1,14 @@
-"""Answer-quality filters for teacher and policy samples, before any LLM judge: named rules (D3) and a deterministic
-grounding check (D4). Standard library only. Each check returns the reasons a sample fails, so every drop is logged
+"""Answer-quality filters for teacher and policy samples, before any LLM judge: named answer rules and a deterministic
+grounding check. Standard library only. Each check returns the reasons a sample fails, so every drop is logged
 with why.
 
-D3 rules (visible answer):
+Answer rules (visible answer):
 - `no_answer_block`: no answer line (OpenRCA tasks may ask for the time or the fault only).
 - `answer_block_not_last`: prose after the answer block (the prompt asks for the block last).
 - `multiple_answer_blocks`: more answer blocks than the task has root causes.
 - `repetition_loop`: a line, or a 12-word span, repeated 4 times or more (thinking or answer).
 
-D4 grounding (thinking and answer): evidence the text cites must be in the prompt.
+Grounding (thinking and answer): evidence the text cites must be in the prompt.
 - `unknown_component`: names a component of the same benchmark that is neither a candidate nor in the prompt.
 - `unsupported_number`: a number with 4+ significant digits that matches no number in the prompt within 2%, also
   after a unit change (x/÷ 1e3, 1e6, 1024), or as the difference, sum or ratio of two prompt numbers; counted, and
@@ -34,7 +34,7 @@ _NUMBER = re.compile(r"(?<![\w.])[-+]?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?(?![\w.
 _CLOCK = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?\b")
 
 
-def d3_rules(completion: str, reasoning: str = "", expected_blocks: int = 1) -> list[str]:
+def answer_rules(completion: str, reasoning: str = "", expected_blocks: int = 1) -> list[str]:
     text = final_content(completion)
     reasons = []
     blocks = parse_answer(completion)
@@ -109,7 +109,7 @@ def _clock_ranges(prompt: str) -> list[tuple[int, int]]:
     return [(minutes[0], minutes[-1])] if minutes else []
 
 
-def d4_grounding(item: dict, completion: str, reasoning: str, vocabulary: set[str]) -> list[str]:
+def grounding_failures(item: dict, completion: str, reasoning: str, vocabulary: set[str]) -> list[str]:
     prompt = item["prompt"]
     text = final_content(completion) + "\n" + (reasoning or "")
     reasons = []
@@ -150,5 +150,5 @@ def component_vocabulary(items: list[dict]) -> dict[str, set[str]]:
 
 def check(item: dict, sample: dict, vocabulary: dict[str, set[str]]) -> list[str]:
     reasoning = sample.get("reasoning") or ""
-    return d3_rules(sample["completion"], reasoning, expected_blocks=len(item["gold"])) + \
-        d4_grounding(item, sample["completion"], reasoning, vocabulary.get(item["benchmark"], set()))
+    return answer_rules(sample["completion"], reasoning, expected_blocks=len(item["gold"])) + \
+        grounding_failures(item, sample["completion"], reasoning, vocabulary.get(item["benchmark"], set()))
