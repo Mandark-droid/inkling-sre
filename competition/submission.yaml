@@ -156,7 +156,7 @@ final_review: false
 #      for example trajectories.tar.gz.
 trajectories: []
 builds_on: []       # anyone else's published work you reused. You only get credit for what you add on top.
-writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
+writeup: "https://huggingface.co/spaces/kshitijthakkar/speeding-up-halo-tokenization"  # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
@@ -164,6 +164,7 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
 artifacts: ["competition/artifacts/qwen3-4b-tokenization-cpu16_result.json", "competition/artifacts/qwen3-4b-data-processing-cpu16_result.json"]       # paths with logs, traces or profiles
 agents:
 - {name: "Claude Code", model: "claude-opus-5-5"}          # coding agents used
+- {name: "Claude Code", model: "claude-sonnet-5-5"}
 notes: "The same branch on the data-processing row qwen3-4b-data-processing-cpu16 (same machine, same run): 2645.4 to 3997.8 rows/s, 1.511x, every check passed; its result.json is the second artifact. The data-pipeline tests (tests/cpu/data) pass on the head: 1778 passed, 303 skipped."           # free form: anything else the judges should know
 limitations: "Piecewise encoding is used only for tokenizers whose pre-tokenizer pattern and normalizer are on an explicit allow-list (o200k-style, cl100k-style and its single-digit variant; no normalizer or NFC); any other tokenizer is encoded whole, as before. Measured on one 32-vCPU cloud machine, 3 repeats per side; other CPUs will give other absolute rates."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
