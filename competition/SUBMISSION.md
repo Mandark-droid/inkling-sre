@@ -12,6 +12,7 @@ update this file in the same commit as the manifest, and state no number here th
 - Best-use tracks: none
 - Team lead: @Mandark-droid
 - Branch of the public fork that holds the final code: opt-hf
+- Write-up: https://huggingface.co/spaces/kshitijthakkar/speeding-up-halo-tokenization
 
 ## What changed and why
 
@@ -67,4 +68,4 @@ absolute rates.
 
 <!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
 
-- Rules read and accepted by: <!-- @github-handle, YYYY-MM-DD -->
+- Rules read and accepted by: @Mandark-droid, 2026-12-08
