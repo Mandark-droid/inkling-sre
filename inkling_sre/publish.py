@@ -106,6 +106,8 @@ configs:
 
 # inkling-sre data
 
+This dataset is for the White Circle Halo Competition (track `ft-inkling`).
+
 Root-cause analysis of microservice incidents, built to post-train Inkling-2-Mini with Halo. Each item is one
 incident: a compact, deterministic digest of the telemetry around it, the candidate components and the allowed
 fault labels. The answer is a fixed block (`ROOT_CAUSE_COMPONENT`, `FAULT_TYPE`, and `ROOT_CAUSE_TIME` where the
@@ -169,6 +171,8 @@ datasets:
 ---
 
 # inkling-sre: Inkling-2-Mini post-trained for incident root-cause analysis
+
+This model is for the White Circle Halo Competition (track `ft-inkling`).
 
 A LoRA adapter (attention projections) for `{base['model']}`, trained with Halo by self-distillation SFT: the base
 model's own correct answers, sampled with a fault-signature guide in the prompt and trained without it.

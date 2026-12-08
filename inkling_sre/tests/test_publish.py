@@ -62,6 +62,14 @@ def test_dataset_derived_rows_extra_files_and_notes(tmp_path):
         {"sft": bad, "eval_x": publish.read_jsonl(tmp_path / "ev.jsonl")}, {"mit"}, 0.6))
 
 
+def test_both_cards_say_which_competition_they_are_for():
+    results = {"model": "m/base", "headline_strict": (0.5, 0.0), "groups": {}, "n_items": 2, "seeds": [0],
+               "params": {}}
+    said = "for the White Circle Halo Competition"
+    assert said in publish.dataset_card({}, "c")
+    assert said in publish.model_card(results, results, "https://huggingface.co/datasets/u/d", "c")
+
+
 def report(tmp_path, name, backend, seed, strict):
     rep = {"backend": backend, "seed": seed, "model": "m/base", "adapter": None, "n_items": 2,
            "params": {"max_new_tokens": 4096, "temperature": 0.6}, "headline_strict": strict,
