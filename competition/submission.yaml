@@ -113,7 +113,7 @@ finetune:
   generated_with: ["vllm: Qwen/Qwen3.5-0.8B", "vllm: thinkingmachines/Inkling-2-Mini"]
   eval_command: "bash inkling_sre/eval/run_eval.sh kshitijthakkar/qwen3.5-0.8b-halo-sre 0 --batch_size 32 --max_prefill 1.2e9"
   eval_data: "https://huggingface.co/datasets/kshitijthakkar/inkling-halo-sre"
-  post: ""
+  post: "https://x.com/Mandark12921244/status/2130296891191812209"
 
 # ------------------------------------------------------------------------------------------------------------
 # 6. Best-use tracks                                                               (anything in partner_tracks)
@@ -139,7 +139,7 @@ partner:
 #   - Before the cutoff, for the judged submission: publish your writeup (below), post on X for a
 #     post-training track (finetune.post), push your final code to your public fork, and make your HuggingFace
 #     model and datasets public. Push nothing after the cutoff, to GitHub or to HuggingFace.
-final_review: false
+final_review: true
 # TRAJECTORIES. Some tracks judge how you worked with coding agents and models. If you used agents and don't
 # submit your trajectories, you're not in those tracks. A submission without trajectories is still judged.
 # Trajectories are the session logs your agents saved while you worked, from your own harness too. Send only
