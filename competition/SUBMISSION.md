@@ -9,7 +9,7 @@ update this file in the same commit as the manifest, and state no number here th
 - Model: thinkingmachines/Inkling-2-Mini
 - Category (optimization tracks): not applicable
 - Reference row (optimization tracks): not applicable
-- Best-use tracks: white-circle
+- Best-use tracks: white-circle, nebius
 - Team lead: @Mandark-droid
 - Branch of the public fork that holds the final code: inkling-sre
 
