@@ -23,7 +23,7 @@ schema: 1
 #   optimization    opt-<model>   make Halo train that model faster or with less memory
 #   post-training   ft-<model>    post-train that model with Halo so it gets better at something useful
 # The models: gpt-oss, gemma, mistral, inkling, nemotron, hf, meta.
-track: ""
+track: "opt-inkling"
 
 # Best-use tracks this project also enters, one per partner platform you used:
 #   modal, baseten, nebius (Token Factory), openrouter, firecrawl, lovable, white-circle
@@ -31,15 +31,15 @@ track: ""
 partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "Batched and piecewise tokenization in Halo's data pipeline: 1.5x faster Inkling 2 tokenization"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: "Halo's data preparation tokenized one document per tokenizer call and ran the fast tokenizer's regex pre-tokenizer over whole long documents, which gets slower per character as a text grows (Inkling 2 uses an o200k-style pattern). Six small changes under halo/data: raw-text and chat rows are tokenized one batch per call; long texts are encoded in pieces cut only after a line break followed by a letter or digit, where the pattern splits anyway, with identical ids; text rows read their token ids straight from the fast tokenizer's backend when the tokenizer call would add nothing to them; labels are built in the tokenize map and rejected rows are dropped with an Arrow mask; map callables are inherited by forked workers instead of pickled per shard; a large local JSON Lines file loads in parallel shards. Outputs are byte-identical to the base (batch_digests). On the reference row inkling2-small-tokenization-cpu16 the pipeline runs 1.525x faster (3.52 M to 5.37 M text-tokens/s on 16 pinned CPUs). The same code is also entered in opt-hf, measured there on Qwen3's rows."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
 # and the submitted commit is your submission.
-base_commit: ""
+base_commit: "db5cca3f2f529557a50dc9c76d116469dfbbdb32"
 
 # ------------------------------------------------------------------------------------------------------------
 # 2. How we run it                                                                              (every track)
@@ -54,11 +54,11 @@ base_commit: ""
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
-  config: ""        # path of the configuration it uses, if any
+  command: "python scripts/benchmarks/reference/compare.py measure inkling2-small-tokenization-cpu16"  # ONE command that reproduces your result
+  config: "scripts/benchmarks/reference/configs/preparation-fineweb-edu.yaml"        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  hardware: "CPU only: GCP n2d-standard-32 (AMD EPYC, 32 vCPU, 128 GB), 16 CPUs pinned"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  minutes: 5
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -68,18 +68,25 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
+  metric: text-tokens per second over the whole pinned text sample, on 16 pinned CPUs
+  unit: text-tokens/s
+  repeats: 3
   seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
-  # Every point you measured, slowdowns included, and every point your category requires. A submission that
-  # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
-  # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
-  # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  baseline: 3524383.0
+  value: 5373418.7
+  conditions: 'reference row inkling2-small-tokenization-cpu16 (scripts/benchmarks/reference/rows.yaml), CPU only, 16 map
+    workers on CPUs 0-15, a cold run of the whole sample per launch, one discarded warm-up launch per side, 3 interleaved
+    repeats per side, base db5cca3f2f529557a50dc9c76d116469dfbbdb32, gain 1.5246 (+52.46%): the geometric mean of the speedups
+    of the 1 points both sides fit, a point within noise counted as 1.0 (none). Not measured: none. Checks passed on every
+    repeat: inputs, batch_digests, cold_launches, whole_launch. Seconds from launch to exit, the median base/head and the
+    head''s warm-up launch: whole sample 50.5/39.8, 39.8. Seconds the head''s median saves in the clock and from launch to
+    exit: whole sample 10.8/10.7. The head''s warm-up launch in the clock over its measured median: whole sample 1.01. CPU
+    seconds in the clock per pinned CPU and second, the median base/head: whole sample 0.72/0.64 by process tree, 0.72/0.64
+    by cgroup.'
+  points:
+  - label: whole sample
+    baseline: 3524383.0
+    value: 5373418.7
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -89,11 +96,11 @@ optimization:
   # A reference row gives it (README, "Measuring an optimization").
   # You are compared with submissions of the same category. Mistral Small 4 and Nemotron have no online RL in Halo
   # yet: for them async-rl means offline RL (offline GRPO) and weight-sync means weight loading only.
-  category: ""
+  category: "tokenization"
   # We recommend FineWeb to test on. Name the dataset and subset you measured on, and if it is not FineWeb,
   # explain why in `dataset_reason`.
-  dataset: ""
-  subset: ""
+  dataset: "HuggingFaceFW/fineweb-edu"
+  subset: "sample-10BT"
   dataset_reason: ""
   post: ""          # Optional: address of your post on X (https://x.com/<you>/status/<number>) about your
                     # optimization, with a link to your writeup. Recommended for your final submission.
@@ -150,16 +157,18 @@ final_review: false
 #      for example trajectories.tar.gz.
 trajectories: []
 builds_on: []       # anyone else's published work you reused. You only get credit for what you add on top.
-writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
+writeup: "https://huggingface.co/spaces/kshitijthakkar/speeding-up-halo-tokenization-inkling"  # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+artifacts: ["competition/artifacts/inkling2-small-tokenization-cpu16_result.json", "competition/artifacts/inkling2-small-data-processing-cpu16_result.json"]  # paths with logs, traces or profiles
+agents:
+- {name: "Claude Code", model: "claude-opus-5-5"}          # coding agents used
+- {name: "Claude Code", model: "claude-sonnet-5-5"}
+notes: "The same branch on the data-processing row inkling2-small-data-processing-cpu16 (same machine, same run): 2844.3 to 4193.9 rows/s, 1.475x, every check passed; its result.json is the second artifact. The changed code is the same as in our opt-hf entry, where its data-pipeline tests (tests/cpu/data) passed: 1778 passed, 303 skipped."  # free form: anything else the judges should know
+limitations: "Piecewise encoding is used only for tokenizers whose pre-tokenizer pattern and normalizer are on an explicit allow-list (o200k-style, cl100k-style and its single-digit variant; no normalizer or NFC); any other tokenizer is encoded whole, as before. Measured on one 32-vCPU cloud machine, 3 repeats per side; other CPUs will give other absolute rates."  # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
-extra: {}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
+extra: {model: "thinkingmachines/Inkling-2-Small", reference_row: "inkling2-small-tokenization-cpu16"}  # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
