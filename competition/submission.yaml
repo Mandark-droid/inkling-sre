@@ -23,18 +23,18 @@ schema: 1
 #   optimization    opt-<model>   make Halo train that model faster or with less memory
 #   post-training   ft-<model>    post-train that model with Halo so it gets better at something useful
 # The models: gpt-oss, gemma, mistral, inkling, nemotron, hf, meta.
-track: "ft-inkling"
+track: "ft-hf"
 
 # Best-use tracks this project also enters, one per partner platform you used:
 #   modal, baseten, nebius (Token Factory), openrouter, firecrawl, lovable, white-circle
 # They aren't separate projects. Each is judged on its own.
-partner_tracks: ["white-circle"]
+partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: "Self-distilled Inkling-2-Mini for incident root-cause analysis: +3.5 points on 410 held-out incidents"
+title: "Qwen3.5-0.8B for incident root-cause analysis: 6.2% to 39.6% on 410 held-out incidents"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: "An RL-ready environment for root-cause analysis of microservice and GenAI-application incidents (RCAEval, OpenRCA and a synthetic GenAI-ops benchmark; compact telemetry digests, exact scoring with no judge), and a LoRA adapter for Inkling-2-Mini trained with Halo by self-distillation: the base model answers training incidents with a short fault-signature guide in its prompt, its own correct answers are kept, and it is trained on them without the guide. Training on its own text keeps its style and length; an earlier SFT on other models' answers lost to the base model. On 410 held-out eval items, 3 seeds, strict accuracy rises from 0.463 to 0.498 (95% CI of the difference +1.2 to +5.9 points), mostly on GenAI-ops."
+description: "A root-cause analyst small enough for a laptop: Qwen3.5-0.8B reads a telemetry digest of an incident (RCAEval and OpenRCA microservice incidents, synthetic GenAI-application incidents) and names the failing component and the fault, scored exactly with no judge. Two SFT stages with Halo: first on the base model's own correct answers, then on short targets that quote the incident's own evidence line before the answer. On 410 held-out items strict accuracy rises from 0.062 to 0.396 (+33.4 points, 95% CI +29.3 to +37.5)."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -54,11 +54,11 @@ base_commit: "db5cca3f2f529557a50dc9c76d116469dfbbdb32"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: "python scripts/training/sft.py inkling_sre/configs/sft-mini-lora-v81.yaml --report_to=none"       # ONE command that reproduces your result
-  config: "inkling_sre/configs/sft-mini-lora-v81.yaml"        # path of the configuration it uses, if any
-  gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: "H200"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: 40     # how long the command takes on that hardware
+  command: "bash inkling_sre/launch/qwen_rca.sh"
+  config: "inkling_sre/configs/sft-qwen-stage2.yaml"
+  gpus: 1
+  hardware: "RTX 5090 Laptop (24 GB)"
+  minutes: 40
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -68,26 +68,21 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: "strict root-cause accuracy"        # what you measured, for example "tokens per second per GPU" or "task success"
+  metric: "strict root-cause accuracy"
   unit: "fraction of eval items"
-  baseline: 0.463    # headline number WITHOUT your change (base commit, or the base model)
-  value: 0.498       # the same WITH it
-  repeats: 3     # how many times you measured each side. At least 3.
+  baseline: 0.062
+  value: 0.396
+  repeats: 4
   seed: 0
-  conditions: "410 eval items (data/eval_* in the dataset), seeds 0, 1 and 2, reasoning_effort low, temperature 0.6, top_p 0.95, up to 4,096 new tokens; base and adapter served by the same vLLM engine (adapter as an exact LoRA, one RTX PRO 6000); training on one H200"    # anything else that fixes the measurement: batch size, context length, sampling settings
-  # Every point you measured, slowdowns included, and every point your category requires. A submission that
-  # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
-  # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
-  # and 128k.
+  conditions: "410 eval items (data/eval_* of https://huggingface.co/datasets/kshitijthakkar/inkling-halo-sre), seeds 0 to 3, thinking off (the template's default), temperature 0.6, top_p 0.95, up to 4,096 new tokens; base and final model served by the same vLLM engine on one RTX 5090 laptop GPU. The base model is Qwen/Qwen3.5-0.8B: put it in place of the model id in the eval command."
   points:
-  - {label: "all 410 items", baseline: 0.463, value: 0.498}
-  - {label: "GenAI-ops in-distribution, 74 items", baseline: 0.730, value: 0.874}
-  - {label: "GenAI-ops held-out family, 74 items", baseline: 0.811, value: 0.847}
-  - {label: "OpenRCA in-distribution, 30 items", baseline: 0.133, value: 0.167}
-  - {label: "OpenRCA held-out system, 80 items", baseline: 0.167, value: 0.183}
-  - {label: "RCAEval in-distribution, 73 items", baseline: 0.425, value: 0.429}
-  - {label: "RCAEval held-out system, 79 items", baseline: 0.346, value: 0.325}
-  # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  - {label: "all 410 items", baseline: 0.062, value: 0.396}
+  - {label: "GenAI-ops in-distribution, 74 items", baseline: 0.061, value: 0.605}
+  - {label: "GenAI-ops held-out family, 74 items", baseline: 0.098, value: 0.568}
+  - {label: "OpenRCA in-distribution, 30 items", baseline: 0.058, value: 0.192}
+  - {label: "OpenRCA held-out system, 80 items", baseline: 0.016, value: 0.119}
+  - {label: "RCAEval in-distribution, 73 items", baseline: 0.096, value: 0.497}
+  - {label: "RCAEval held-out system, 79 items", baseline: 0.044, value: 0.304}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -110,17 +105,15 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: "kshitijthakkar/inkling-halo-sre"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
-                        # make it public for your final submission.
-  recipe: "inkling_sre/configs/sft-mini-lora-v81.yaml"            # path of the Halo config you trained with
-  command: "python scripts/training/sft.py inkling_sre/configs/sft-mini-lora-v81.yaml --report_to=none"           # the training command you ran. Its seed goes in result.seed.
-  dataset: "https://huggingface.co/datasets/kshitijthakkar/inkling-halo-sre"           # where your FULL training dataset is, on HuggingFace
-  dataset_code: "inkling_sre/selfdistill.py"      # path of the code that generated it
-  generated_with: ["vllm: thinkingmachines/Inkling-2-Mini"]    # models that generated the data, each as "<service>: <model>"
-  eval_command: "bash inkling_sre/eval/run_eval.sh thinkingmachines/Inkling-2-Mini 0 kshitijthakkar/inkling-halo-sre"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: "https://huggingface.co/datasets/kshitijthakkar/inkling-halo-sre"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
-  post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
-                        # about what you fine-tuned with Halo, with a link to your writeup
+  checkpoint: "kshitijthakkar/qwen3.5-0.8b-halo-sre"
+  recipe: "inkling_sre/configs/sft-qwen-stage2.yaml"
+  command: "bash inkling_sre/launch/qwen_rca.sh"
+  dataset: "https://huggingface.co/datasets/kshitijthakkar/qwen3.5-0.8b-halo-sre"
+  dataset_code: "inkling_sre/short_targets.py"
+  generated_with: ["vllm: Qwen/Qwen3.5-0.8B", "vllm: thinkingmachines/Inkling-2-Mini"]
+  eval_command: "bash inkling_sre/eval/run_eval.sh kshitijthakkar/qwen3.5-0.8b-halo-sre 0 --batch_size 16 --max_prefill 6e8"
+  eval_data: "https://huggingface.co/datasets/kshitijthakkar/inkling-halo-sre"
+  post: ""
 
 # ------------------------------------------------------------------------------------------------------------
 # 6. Best-use tracks                                                               (anything in partner_tracks)
@@ -158,17 +151,18 @@ final_review: false
 #      for example trajectories.tar.gz.
 trajectories: []
 builds_on: ["https://huggingface.co/datasets/phamquiluan/RCAEval", "https://github.com/microsoft/OpenRCA"]       # anyone else's published work you reused. You only get credit for what you add on top.
-writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
+writeup: "https://huggingface.co/spaces/kshitijthakkar/small-model-root-cause"  # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: []       # paths with logs, traces or profiles
+artifacts: []  # paths with logs, traces or profiles
 agents:
-- {name: "Claude Code", model: "claude-opus-5-5"}          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+- {name: "Claude Code", model: "claude-opus-5-5"}
+- {name: "Claude Code", model: "claude-sonnet-5-5"}
+notes: "Stage by stage on the same 410 items: base 0.062, after stage 1 0.184, final 0.396. The training data, 301 and 812 rows, is the whole of what was used."  # free form: anything else the judges should know
+limitations: "A 0.8B model: most incidents are still wrong, OpenRCA above all. RCAEval in-distribution incidents repeat the system, component and fault of training incidents, so the held-out system is the better measure of generalisation. The OpenRCA training turns were written by a larger model. Trained on a laptop GPU, which Halo does not list as supported, with sdpa attention and no packing; not run on a data-centre card. The eval command runs the transformers backend, not vLLM: on a fixed sample of 41 eval items (seed 0) it scored the base model 4.9% and the final model 29.3%; vLLM gives 6.7% and 31.7% on the same items. Without the causal_conv1d kernel that backend is slow (a few minutes a batch on our laptop)."  # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
-extra: {model: "thinkingmachines/Inkling-2-Mini"}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
+extra: {model: "Qwen/Qwen3.5-0.8B"}  # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}

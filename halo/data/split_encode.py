@@ -1,8 +1,8 @@
 """Encoding long texts in pieces cut where the tokenizer's own pre-tokenizer always splits, with the ids of a whole-text
 encode.
 
-A fast tokenizer's regex pre-tokenizer slows per character as a text grows: on chat rows of a few thousand characters,
-encoding them in pieces of about a thousand runs about 1.3x faster with the same ids. The pieces are cut only after a
+A fast tokenizer's regex pre-tokenizer slows per character as a text grows: on web documents (FineWeb-Edu),
+encoding long ones in pieces of about a thousand characters runs about 1.3x faster with the same ids. The pieces are cut only after a
 line break that a letter or digit follows, and only for a tokenizer whose pre-tokenizer is one of
 :data:`SPLIT_SAFE_PATTERNS` (split, each piece kept) followed by a byte-level mapping without its own regex, with no
 normalizer and no added token that strips the whitespace around it or holds a line break. For those patterns no

@@ -2,8 +2,8 @@
 # the prompt and trained without it). Same model, LoRA and kernel settings as sft-mini-lora.yaml; ~600 short rows, so
 # gradient accumulation 4, 3 epochs, an adapter saved per epoch (checkpoints are chosen on a held-out train slice).
 # (verified layout: rows up to ~9.8k tokens fit a 96 GB budget; ours are at most 7.4k).
-# Data: inkling_sre/build_training.py sft -> teacher answers (with thinking) that score strict on train items, each
-# trained turn at most 4,000 Inkling tokens (eval generates up to 4,096), + labeler-filtered ITBench rows.
+# Data: inkling_sre/selfdistill.py -> 611 rows, the model's own turns (with thinking) that score strict on train
+# items: 512 sampled with the guide in the prompt, 99 without it. The rows hold the plain prompt only.
 # Checked offline with scripts/before_training/prepare_dataset.py (same knobs): no row dropped or cut.
 # Launch (from the repo root):
 #   CUDA_VISIBLE_DEVICES=0 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \

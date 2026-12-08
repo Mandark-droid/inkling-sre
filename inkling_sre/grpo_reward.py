@@ -8,8 +8,8 @@ written into the rows Halo trains on. Standard library only.
 - length (DLER-style truncation): a completion longer than the item's cap earns no outcome credit. The cap is
   SHORT_CAP tokens on items the student already solves more than half the time and LONG_CAP otherwise, so easy items
   push for brevity and hard ones leave room to think.
-- format: FORMAT_PENALTY when the answer block is not last or there are more blocks than root causes (quality.d3_rules).
-- grounding: GROUNDING_PENALTY when the visible answer cites evidence that is not in the prompt (quality.d4_grounding:
+- format: FORMAT_PENALTY when the answer block is not last or there are more blocks than root causes (quality.answer_rules).
+- grounding: GROUNDING_PENALTY when the visible answer cites evidence that is not in the prompt (quality.grounding_failures:
   an unknown component, 3+ numbers matching no prompt value, a time outside the window); such an answer also earns no
   process credit. Free and deterministic, so it backs the White Circle grounding policy on every sample. Only the
   visible answer is checked: penalising thinking would teach the policy to hide it.
@@ -64,9 +64,9 @@ def completion_reward(item: dict, completion: str, n_tokens: int, student_pass_r
         outcome = 0.0
     fmt = 0.0
     if outcome != MALFORMED and {"answer_block_not_last", "multiple_answer_blocks"} & set(
-            quality.d3_rules(completion, expected_blocks=len(item["gold"]))):
+            quality.answer_rules(completion, expected_blocks=len(item["gold"]))):
         fmt = FORMAT_PENALTY
-    ungrounded = quality.d4_grounding(item, completion, "", vocabulary or set()) if "prompt" in item else []
+    ungrounded = quality.grounding_failures(item, completion, "", vocabulary or set()) if "prompt" in item else []
     grounding = GROUNDING_PENALTY if ungrounded else 0.0
     process = None
     if wc_flags is not None and outcome == 1.0 and not ungrounded:

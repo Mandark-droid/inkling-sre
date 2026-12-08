@@ -5,64 +5,56 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## Track
 
-- Track: ft-inkling
-- Model: thinkingmachines/Inkling-2-Mini
+- Track: ft-hf
+- Model: Qwen/Qwen3.5-0.8B
 - Category (optimization tracks): not applicable
 - Reference row (optimization tracks): not applicable
-- Best-use tracks: white-circle
+- Best-use tracks: none
 - Team lead: @Mandark-droid
-- Branch of the public fork that holds the final code: inkling-sre
+- Branch of the public fork that holds the final code: ft-hf
+- Write-up: https://huggingface.co/spaces/kshitijthakkar/small-model-root-cause
 
 ## What changed and why
 
-An environment for root-cause analysis of incidents: RCAEval and OpenRCA microservice incidents and a synthetic
-GenAI-application benchmark, each turned into a compact telemetry digest with an exact, judge-free score
-(`inkling_sre/`). On it, a LoRA adapter for Inkling-2-Mini is trained with Halo by self-distillation: the base model
-answers training incidents with a short fault-signature guide in its prompt, its own correct answers are kept, and
-it is trained on them without the guide (`inkling_sre/selfdistill.py`, `inkling_sre/configs/sft-mini-lora-v81.yaml`).
-The training text is the model's own, so its style and length stay its own; an earlier SFT on other models' answers
-lost to the base model.
+A root-cause analyst small enough for a laptop: Qwen3.5-0.8B reads a telemetry digest of an incident (RCAEval and OpenRCA microservice incidents, synthetic GenAI-application incidents) and names the failing component and the fault, scored exactly with no judge. Two SFT stages with Halo: first on the base model's own correct answers, then on short targets that quote the incident's own evidence line before the answer. On 410 held-out items strict accuracy rises from 0.062 to 0.396 (+33.4 points, 95% CI +29.3 to +37.5).
 
 ## Result
 
-Strict root-cause accuracy on 410 held-out eval items, seeds 0, 1 and 2: base 0.463, adapter 0.498 (fraction of eval
-items). Base and adapter were served by the same vLLM engine (the adapter as an exact LoRA) on one RTX PRO 6000;
-reasoning effort low, temperature 0.6, top_p 0.95, up to 4,096 new tokens. Training: one H200.
+Strict root-cause accuracy, seeds 0 to 3, base and final model served by the same vLLM engine on one laptop GPU;
+thinking off, temperature 0.6, top_p 0.95, up to 4,096 new tokens.
 
-| Point | Base | Adapter |
+| Point | Base | Final |
 |---|---|---|
-| all 410 items | 0.463 | 0.498 |
-| GenAI-ops in-distribution, 74 items | 0.730 | 0.874 |
-| GenAI-ops held-out family, 74 items | 0.811 | 0.847 |
-| OpenRCA in-distribution, 30 items | 0.133 | 0.167 |
-| OpenRCA held-out system, 80 items | 0.167 | 0.183 |
-| RCAEval in-distribution, 73 items | 0.425 | 0.429 |
-| RCAEval held-out system, 79 items | 0.346 | 0.325 |
+| all 410 items | 0.062 | 0.396 |
+| GenAI-ops in-distribution, 74 items | 0.061 | 0.605 |
+| GenAI-ops held-out family, 74 items | 0.098 | 0.568 |
+| OpenRCA in-distribution, 30 items | 0.058 | 0.192 |
+| OpenRCA held-out system, 80 items | 0.016 | 0.119 |
+| RCAEval in-distribution, 73 items | 0.096 | 0.497 |
+| RCAEval held-out system, 79 items | 0.044 | 0.304 |
 
 ## How to reproduce
 
 ```bash
-python scripts/training/sft.py inkling_sre/configs/sft-mini-lora-v81.yaml --report_to=none
+bash inkling_sre/launch/qwen_rca.sh                                   # both training stages, about 40 minutes
+# score this model, then the base model
+bash inkling_sre/eval/run_eval.sh kshitijthakkar/qwen3.5-0.8b-halo-sre 0 \
+  --batch_size 16 --max_prefill 6e8
+bash inkling_sre/eval/run_eval.sh Qwen/Qwen3.5-0.8B 0 \
+  --batch_size 16 --max_prefill 6e8
 ```
-
-One H200, about 40 minutes. The rows are `sft_selfdistill` in the dataset (copy them to
-`data/inkling-sre/sft_v81.jsonl`). Score a model with
-`bash inkling_sre/eval/run_eval.sh thinkingmachines/Inkling-2-Mini <seed> kshitijthakkar/inkling-halo-sre`.
 
 ## What it builds on
 
-RCAEval (https://huggingface.co/datasets/phamquiluan/RCAEval) and OpenRCA (https://github.com/microsoft/OpenRCA)
-for incidents; Halo for training.
+RCAEval (https://huggingface.co/datasets/phamquiluan/RCAEval) and OpenRCA (https://github.com/microsoft/OpenRCA) for
+incidents; Qwen/Qwen3.5-0.8B; Halo for training.
 
 ## Limits
 
-Most of the gain is on GenAI-ops in-distribution families; on the held-out family and on OpenRCA it is smaller, and
-RCAEval does not improve (the guided gains on disk and packet-loss faults did not transfer from the few rows they
-gave). The measured numbers come from vLLM; the eval command runs the transformers backend, which reads a few points
-lower for both models.
+A 0.8B model: most incidents are still wrong, OpenRCA above all. RCAEval in-distribution incidents repeat the system, component and fault of training incidents, so the held-out system is the better measure of generalisation. The OpenRCA training turns were written by a larger model. Trained on a laptop GPU, which Halo does not list as supported, with sdpa attention and no packing; not run on a data-centre card. The eval command runs the transformers backend, not vLLM: on a fixed sample of 41 eval items (seed 0) it scored the base model 4.9% and the final model 29.3%; vLLM gives 6.7% and 31.7% on the same items. Without the causal_conv1d kernel that backend is slow (a few minutes a batch on our laptop).
 
 ## Acknowledgment
 
 <!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
 
-- Rules read and accepted by: <!-- @github-handle, YYYY-MM-DD -->
+- Rules read and accepted by: @Mandark-droid, 2026-12-08
