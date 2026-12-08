@@ -56,10 +56,11 @@ for incidents; Halo for training.
 
 ## Limits
 
-Most of the gain is on GenAI-ops in-distribution families; on the held-out family and on OpenRCA it is smaller, and
-RCAEval does not improve (the guided gains on disk and packet-loss faults did not transfer from the few rows they
-gave). The measured numbers come from vLLM; the eval command runs the transformers backend, which reads a few points
-lower for both models.
+Most of the gain is on GenAI-ops in-distribution families; the held-out family and OpenRCA gain less. RCAEval does not
+improve on eval: memory and delay faults were learned on training incidents at the cost of cases the model already had,
+and the gain did not carry over; disk and packet-loss faults did not move. Offline GRPO with White Circle grading was
+also run and did not pass its pre-set gate. The measured numbers come from vLLM; the eval command runs the transformers
+backend, which reads a few points lower for both models.
 
 ## Acknowledgment
 
