@@ -84,15 +84,18 @@ which has the Inkling 2 model), seeds 0, 1 and 2 for each:
 
 ```bash
 python -m inkling_sre.export_vllm_adapter --adapters <adapter dir> --out <lora dir>
-vllm serve thinkingmachines/Inkling-2-Mini --served-model-name policy --trust-remote-code \n  --enable-lora --lora-modules adapter=<lora dir> --max-lora-rank 16 --lora-target-modules qkvr wo_ud \n  --max-model-len 12288 --limit-mm-per-prompt '{"image":0}' --reasoning-parser inkling --seed 0
-python -m inkling_sre.eval.run_eval --data inkling_sre/data/eval --backend openai \n  --base_url http://127.0.0.1:8000/v1 --model policy --seed 0 --out base_s0.json    # then --model adapter
+vllm serve thinkingmachines/Inkling-2-Mini --served-model-name policy --trust-remote-code \
+  --enable-lora --lora-modules adapter=<lora dir> --max-lora-rank 16 --lora-target-modules qkvr wo_ud \
+  --max-model-len 12288 --limit-mm-per-prompt '{"image":0}' --reasoning-parser inkling --seed 0
+python -m inkling_sre.eval.run_eval --data inkling_sre/data/eval --backend openai \
+  --base_url http://127.0.0.1:8000/v1 --model policy --seed 0 --out base_s0.json    # then --model adapter
 ```
 
 ## Publishing
 
 `publish.py` stages the Hub dataset (every subset, with a generated card crediting each source) and the model repo
-(adapter, plus a card whose numbers come only from `run_eval.py` result files of the transformers backend, mean and
-spread over seeds). Staging refuses training rows that overlap eval, rows under a licence outside apache-2.0/MIT,
+(adapter, plus a card whose numbers come only from `run_eval.py` result files of one backend, which the card names,
+mean and spread over seeds). Staging refuses training rows that overlap eval, rows under a licence outside apache-2.0/MIT,
 and ids repeated across subsets. It uploads only with `--push`, and then to a private repo.
 
 ## Tests
