@@ -94,10 +94,10 @@ python -m inkling_sre.eval.run_eval --data inkling_sre/data/eval --backend opena
 ## Qwen3.5-0.8B (track `ft-hf`)
 
 The same environment post-trains `Qwen/Qwen3.5-0.8B` in two SFT stages (`configs/sft-qwen-stage1.yaml`, then
-`sft-qwen-stage2.yaml` on its result), both run by `launch/qwen_rca.sh`; one GPU, about 40 minutes. Stage 1 trains on
+`sft-qwen-stage2.yaml` on its result), both run by `launch/qwen_rca.sh`; about 14 minutes on one H100. Stage 1 trains on
 the base model's own correct answers, stage 2 on short targets that `short_targets.py` rebuilds byte for byte. Data and
 model: `kshitijthakkar/qwen3.5-0.8b-halo-sre` on the Hub. Score a model with
-`bash inkling_sre/eval/run_eval.sh <model> <seed> --batch_size 16 --max_prefill 6e8`.
+`bash inkling_sre/eval/run_eval.sh <model> <seed> --batch_size 32 --max_prefill 1.2e9`.
 
 ## Publishing
 

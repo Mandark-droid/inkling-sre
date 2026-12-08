@@ -31,10 +31,10 @@ track: "ft-hf"
 partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: "Qwen3.5-0.8B for incident root-cause analysis: 6.2% to 39.6% on 410 held-out incidents"
+title: "Qwen3.5-0.8B for incident root-cause analysis: 8.3% to 38.8% on 410 held-out incidents"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: "A root-cause analyst small enough for a laptop: Qwen3.5-0.8B reads a telemetry digest of an incident (RCAEval and OpenRCA microservice incidents, synthetic GenAI-application incidents) and names the failing component and the fault, scored exactly with no judge. Two SFT stages with Halo: first on the base model's own correct answers, then on short targets that quote the incident's own evidence line before the answer. On 410 held-out items strict accuracy rises from 0.062 to 0.396 (+33.4 points, 95% CI +29.3 to +37.5)."
+description: "A root-cause analyst small enough for a laptop: Qwen3.5-0.8B reads a telemetry digest of an incident (RCAEval and OpenRCA microservice incidents, synthetic GenAI-application incidents) and names the failing component and the fault, scored exactly with no judge. Two SFT stages with Halo: first on the base model's own correct answers, then on short targets that quote the incident's own evidence line before the answer. On 410 held-out items strict accuracy rises from 0.083 to 0.388 (+30.5 points, 95% CI +26.5 to +34.6)."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -57,8 +57,8 @@ run:
   command: "bash inkling_sre/launch/qwen_rca.sh"
   config: "inkling_sre/configs/sft-qwen-stage2.yaml"
   gpus: 1
-  hardware: "RTX 5090 Laptop (24 GB)"
-  minutes: 40
+  hardware: "H100"
+  minutes: 14
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -70,19 +70,19 @@ run:
 result:
   metric: "strict root-cause accuracy"
   unit: "fraction of eval items"
-  baseline: 0.062
-  value: 0.396
-  repeats: 4
+  baseline: 0.083
+  value: 0.388
+  repeats: 3
   seed: 0
-  conditions: "410 eval items (data/eval_* of https://huggingface.co/datasets/kshitijthakkar/inkling-halo-sre), seeds 0 to 3, thinking off (the template's default), temperature 0.6, top_p 0.95, up to 4,096 new tokens; base and final model served by the same vLLM engine on one RTX 5090 laptop GPU. The base model is Qwen/Qwen3.5-0.8B: put it in place of the model id in the eval command."
+  conditions: "410 eval items (data/eval_* of https://huggingface.co/datasets/kshitijthakkar/inkling-halo-sre), seeds 0 to 2, the eval command as given (transformers backend), thinking off (the template's default), temperature 0.6, top_p 0.95, up to 4,096 new tokens; base and final model in the halo:hopper-1.3.0 image on one H100. The base model is Qwen/Qwen3.5-0.8B: put it in place of the model id in the eval command."
   points:
-  - {label: "all 410 items", baseline: 0.062, value: 0.396}
-  - {label: "GenAI-ops in-distribution, 74 items", baseline: 0.061, value: 0.605}
-  - {label: "GenAI-ops held-out family, 74 items", baseline: 0.098, value: 0.568}
-  - {label: "OpenRCA in-distribution, 30 items", baseline: 0.058, value: 0.192}
-  - {label: "OpenRCA held-out system, 80 items", baseline: 0.016, value: 0.119}
-  - {label: "RCAEval in-distribution, 73 items", baseline: 0.096, value: 0.497}
-  - {label: "RCAEval held-out system, 79 items", baseline: 0.044, value: 0.304}
+  - {label: "all 410 items", baseline: 0.083, value: 0.388}
+  - {label: "GenAI-ops in-distribution, 74 items", baseline: 0.113, value: 0.559}
+  - {label: "GenAI-ops held-out family, 74 items", baseline: 0.099, value: 0.509}
+  - {label: "OpenRCA in-distribution, 30 items", baseline: 0.122, value: 0.222}
+  - {label: "OpenRCA held-out system, 80 items", baseline: 0.013, value: 0.108}
+  - {label: "RCAEval in-distribution, 73 items", baseline: 0.132, value: 0.525}
+  - {label: "RCAEval held-out system, 79 items", baseline: 0.051, value: 0.333}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -111,7 +111,7 @@ finetune:
   dataset: "https://huggingface.co/datasets/kshitijthakkar/qwen3.5-0.8b-halo-sre"
   dataset_code: "inkling_sre/short_targets.py"
   generated_with: ["vllm: Qwen/Qwen3.5-0.8B", "vllm: thinkingmachines/Inkling-2-Mini"]
-  eval_command: "bash inkling_sre/eval/run_eval.sh kshitijthakkar/qwen3.5-0.8b-halo-sre 0 --batch_size 16 --max_prefill 6e8"
+  eval_command: "bash inkling_sre/eval/run_eval.sh kshitijthakkar/qwen3.5-0.8b-halo-sre 0 --batch_size 32 --max_prefill 1.2e9"
   eval_data: "https://huggingface.co/datasets/kshitijthakkar/inkling-halo-sre"
   post: ""
 
@@ -160,8 +160,8 @@ artifacts: []  # paths with logs, traces or profiles
 agents:
 - {name: "Claude Code", model: "claude-opus-5-5"}
 - {name: "Claude Code", model: "claude-sonnet-5-5"}
-notes: "Stage by stage on the same 410 items: base 0.062, after stage 1 0.184, final 0.396. The training data, 301 and 812 rows, is the whole of what was used."  # free form: anything else the judges should know
-limitations: "A 0.8B model: most incidents are still wrong, OpenRCA above all. RCAEval in-distribution incidents repeat the system, component and fault of training incidents, so the held-out system is the better measure of generalisation. The OpenRCA training turns were written by a larger model. Trained on a laptop GPU, which Halo does not list as supported, with sdpa attention and no packing; not run on a data-centre card. The eval command runs the transformers backend, not vLLM: on a fixed sample of 41 eval items (seed 0) it scored the base model 4.9% and the final model 29.3%; vLLM gives 6.7% and 31.7% on the same items. Without the causal_conv1d kernel that backend is slow (a few minutes a batch on our laptop)."  # free form: where it does not help, what it costs, what you did not test
+notes: "Development runs on the same 410 items used vLLM on a laptop GPU (4 seeds): base 0.062, after stage 1 0.184, final 0.396. The numbers above are from the eval command. The training data, 301 and 812 rows, is the whole of what was used."  # free form: anything else the judges should know
+limitations: "A 0.8B model: most incidents are still wrong, OpenRCA above all. RCAEval in-distribution incidents repeat the system, component and fault of training incidents, so the held-out system is the better measure of generalisation. The OpenRCA training turns were written by a larger model. Trained and scored on one H100 with the recipe's sdpa attention and no packing. The host's driver was 570, below Halo's R580 floor, so the image ran on CUDA's forward compatibility."  # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
